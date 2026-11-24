@@ -7,6 +7,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
 from langchain_openai import ChatOpenAI
 
 load_dotenv()
@@ -64,5 +65,15 @@ retrieved_docs = vectorstore.similarity_search(question, k=3)
 docs_content = "\n\n".join(doc.page_content for doc in retrieved_docs)
 
 # 若不走LLM, 只走RAG的时候, 则相当于grep  过滤出来了相关的数据; 而执行了LLM+RAG, 则会进行数据聚合和模型处理.
-answer = llm.invoke(prompt.format(question=question, context=docs_content))
+# StrOutputParser 负责把 AIMessage 拆成纯文本 content，丢掉 token 用量、finish_reason 等元数据
+chain = prompt | llm | StrOutputParser()
+answer = chain.invoke({"question": question, "context": docs_content})
 print(answer)
+
+# StrOutputParser 属于链的一部分，能参与流式输出（.stream() 时逐段吐文本）；手动取 .content 只能在完整调用后拿到。
+# 如果不接 StrOutputParser，也可以直接取 .content：
+#   response = llm.invoke(prompt.format(question=question, context=docs_content))
+#   print(response.content)
+# 需要元数据时再从 response 上读：
+#   print(response.response_metadata)      # token usage、模型名等
+#   print(response.additional_kwargs)      # reasoning_content 等厂商扩展字段
