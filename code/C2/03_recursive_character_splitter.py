@@ -4,6 +4,7 @@ from langchain_community.document_loaders import TextLoader
 loader = TextLoader("../../data/C2/txt/蜂医.txt", encoding="utf-8")
 docs = loader.load()
 
+# 递归分割
 text_splitter = RecursiveCharacterTextSplitter(
     # 针对中英文混合文本，定义一个更全面的分隔符列表
     separators=["\n\n", "\n", "。", "，", " ", ""], # 按顺序尝试分割
