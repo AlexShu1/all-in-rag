@@ -1,0 +1,132 @@
+# JVM 底层原理与线上调优（大厂 JD 知识体系）
+
+> 来源：大厂 Java 后端研发 JD + 《深入理解 Java 虚拟机》与生产排障实践 https://docs.oracle.com/en/java/javase/21/gctuning/
+
+- 一、JVM 运行时数据区（内存模型）
+  - 1. 线程私有区域（随线程生灭，无 GC）
+    - 程序计数器（PC Register）：记录当前线程执行的字节码行号；唯一不会 OOM 的区域
+    - 虚拟机栈（VM Stack）：每个方法执行压入一个栈帧（局部变量表、操作数栈、动态链接、方法出口）
+      - 异常：递归过深报 `StackOverflowError`；栈扩展申请不到内存报 `OutOfMemoryError`
+    - 本地方法栈（Native Method Stack）：为 JNI `native` 方法服务
+  - 2. 线程共享区域（GC 主战场）
+    - **堆（Heap）**
+      - 存放几乎所有对象实例与数组；分代收集逻辑上分为新生代（Eden + S0 + S1，默认 8:1:1）和老年代
+    - **方法区 / 元空间（Metaspace）**
+      - 存类元信息、常量池、静态变量引用、JIT 编译代码
+      - JDK 8 用本地内存（元空间）替代永久代，防止永久代 OOM
+        - 生产必须配 `-XX:MaxMetaspaceSize` 防撑爆物理机
+  - 3. 堆外内存（Direct Memory）
+    - Netty / NIO `DirectByteBuffer` 通过 `Unsafe.allocateMemory` 申请的物理内存
+      - 避免堆内外两次拷贝
+    - 受 `-XX:MaxDirectMemorySize` 限制，依赖 `Cleaner`（虚引用）或手动释放，易发堆外内存泄漏
+
+- 二、对象创建、内存布局与引用类型
+  - 1. 对象创建 5 步
+    - 类加载检查 → 分配内存（指针碰撞 / 空闲列表；并发靠 TLAB 线程本地分配缓冲 + CAS）
+      - 零值初始化 → 设置对象头 → 执行 `<init>`
+  - 2. 对象内存布局（64 位 JVM）
+    - **对象头**
+      - Mark Word（8 字节：哈希码、GC 分代年龄、锁标志位）+ 类型指针 Klass Pointer（开启压缩指针占 4 字节）+ 数组长度
+    - 实例数据 + 对齐填充（按 8 字节对齐）
+  - 3. 四种引用类型（与缓存/内存泄漏强相关）
+    - **强引用**
+      - `new Object()`，宁可 OOM 也不回收
+    - **软引用（SoftReference）**
+      - 内存不足即将 OOM 前回收（适合内存敏感缓存）
+    - **弱引用（WeakReference）**
+      - 只要发生 GC 立刻回收（如 `ThreadLocalMap` 的 Entry Key）
+    - **虚引用（PhantomReference）**
+      - 无法通过它获取对象，仅用于在对象被回收时收到通知（如堆外内存 `Cleaner` 释放）
+
+- 三、类加载机制与双亲委派
+  - 1. 类生命周期 7 阶段
+    - 加载 → 验证 → 准备（static 变量赋零值）→ 解析
+      - 初始化（执行 `<clinit>` 静态代码块）→ 使用 → 卸载
+  - **2. 双亲委派模型（Parent Delegation）**
+    - 层级：Bootstrap（核心库）← Ext/Platform ← Application（应用 classpath）← 自定义 ClassLoader
+    - 过程：先向上委派父加载器尝试加载，父加载器找不到再由自己加载
+    - 目的：避免类重复加载；保护核心类库安全（防止伪造 `java.lang.String`）
+  - 3. 打破双亲委派的经典场景（面试必考）
+    - **SPI 机制（JDBC DriverManager）**
+      - 核心库需要加载厂商驱动实现类，通过线程上下文类加载器（TCCL）反向委派
+    - **Tomcat**
+      - 每个 WebApp 独立 `WebAppClassLoader`，优先加载自身目录实现多应用依赖隔离
+    - **热部署 / OSGi / Arthas**
+      - 自定义类加载器实现同类名多版本共存或动态替换
+
+- 四、垃圾回收算法与主流收集器
+  - 1. 存活判定与 GC Roots
+    - 可达性分析（不用引用计数，因为无法解决循环引用）
+    - 常见 GC Roots：虚拟机栈局部变量、方法区静态属性/常量引用、JNI 引用、活跃线程、被 `synchronized` 持有的对象
+    - **三色标记与并发漏标问题**
+      - 白（未访）/灰（自身已访子未全访）/黑（全访）
+        - CMS 用增量更新（Incremental Update），G1 用原始快照（SATB）配合写屏障解决漏标
+  - 2. 三大基础算法
+    - 标记-清除（产生内存碎片）、标记-复制（新生代首选，无碎片但空间折半）、标记-整理（老年代防碎片，需移动对象）
+  - **3. 主流垃圾收集器演进与选型（大厂必考）**
+    - Parallel Scavenge + Parallel Old：JDK 8 默认，吞吐量优先，STW 时间长
+    - CMS（JDK 8 常用，JDK 14 移除）：老年代并发标记清除
+      - 低停顿但有内存碎片、浮动垃圾和并发失败退化 Serial Old 风险
+    - **G1（JDK 9+ 默认，生产主力）**
+      - 内存拆分为等大 Region（1MB~32MB），取消物理分代、保留逻辑分代；大对象进 Humongous 区
+      - **可预测停顿模型**
+        - 维护 RSet（记忆集）+ 按回收价值排序，优先回收垃圾最多的 Region（Garbage First）
+      - 关键参数：`-XX:MaxGCPauseMillis=200`（目标停顿，别设太小如 10ms 会导致回收不过来触发 Full GC）
+    - **ZGC（JDK 11 引入，JDK 21 支持分代 ZGC）**
+      - 染色指针（Colored Pointers）+ 读屏障（Load Barrier）
+        - 亚毫秒级 STW（<1ms），与堆大小无关，支持 TB 级堆，适合极低延迟核心业务
+
+- 五、JVM 核心参数与调优方法论
+  - 1. 生产必备启动参数模板
+    - 堆大小：`-Xms4g -Xmx4g`（初始与最大设一致，避免运行期动态扩缩容抖动）
+    - 元空间：`-XX:MetaspaceSize=256m -XX:MaxMetaspaceSize=512m`
+    - GC 与日志：`-XX:+UseG1GC -XX:MaxGCPauseMillis=200` + 开启 GC 日志（JDK 11+ `-Xlog:gc*:file=...`）
+    - **OOM 必加**
+      - `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/data/logs/heap.hprof`
+  - 2. 调优原则
+    - **先看指标再调参，90% 的 GC 问题是业务代码问题（大对象/内存泄漏/查询无分页）**
+      - 不是 JVM 参数问题
+    - 核心关注三指标：吞吐量、STW 停顿时间（P99 延迟）、内存占用
+
+- 六、线上排障工具箱（实操必会）
+  - 1. JDK 自带命令行
+    - `jps`（查进程）、`jstat -gcutil <pid> 1000`（实时看各区占比与 YGC/FGC 次数耗时）
+    - `jstack <pid>`（导线程栈，查死锁、锁竞争、CPU 飙高）
+    - `jmap -dump:live,format=b,file=heap.hprof <pid>`（导堆快照，注意线上大堆 dump 会短暂 STW）
+  - **2. 线上神器 Arthas（阿里开源，大厂标配）**
+    - `dashboard`（全局面板）、`thread -n 3` / `thread -b`（一键查最耗 CPU 线程与阻塞死锁线程）
+    - `watch` / `trace`（无侵入观测方法入参返回值与内部各行耗时）、`jad`（反编译线上代码核对是否发版生效）
+  - 3. 可视化分析工具
+    - MAT（Eclipse Memory Analyzer）：分析 `heap.hprof`
+      - 看 Dominator Tree（支配树）与 Leak Suspects 定位内存泄漏
+    - GCEasy / VisualVM / JProfiler / Async-Profiler（火焰图查 CPU 与内存分配热点）
+
+- 七、现行热门面试题与线上疑难问题
+  - **1. 线上疑难：生产环境 CPU 突然飙升到 100%，怎么快速定位？**
+    - 4 步套路：① `top` 找高 CPU Java PID → ② `top -Hp <pid>` 找高 CPU 线程 TID
+      - ③ `printf "%x\n" <tid>` 转 16 进制
+        - ④ `jstack <pid> | grep -A 30 <hex>`（或直接 Arthas `thread -n 3`）
+          - 常见原因：死循环、正则回溯、频繁 Full GC（GC 线程占满 CPU）
+  - **2. 线上疑难：服务频繁 Full GC / OOM，怎么排查？**
+    - 排查：① `jstat` 确认是堆 OOM、Metaspace OOM 还是堆外 OOM
+      - ② 下载 `heap.hprof` 用 MAT 看 Dominator Tree 找占内存最大的对象及 GC Roots 引用链
+        - ③ 常见元凶：SQL 没分页一次查几十万条、导出 Excel 全量加载内存、静态 Map/缓存无限增长、大对象直接进老年代
+  - **3. 线上疑难：堆内存占用很低，但容器被 K8s OOMKilled（Exit Code 137）？**
+    - 排查：堆内没超，但 JVM 总内存 = 堆 + Metaspace + 堆外 DirectMemory + 线程栈 + CodeCache 超过了容器 Limit；解法：容器内 `-Xmx` 设为容器内存的 60%-70%，限制 `MaxMetaspaceSize` 与 `MaxDirectMemorySize`，并用 NMT（Native Memory Tracking）排查堆外泄漏
+  - **4. 热门题：G1 和 CMS、ZGC 的核心区别是什么？你们线上怎么选？**
+    - 答：CMS 并发清除有碎片且 JDK 14 已删；G1 按 Region 回收可预测停顿
+      - 是 JDK 11/17/21 通用主力；ZGC（尤其 JDK 21 分代 ZGC）靠染色指针+读屏障实现 <1ms 停顿
+        - 适合大堆、对 P99 延迟极敏感的核心链路
+  - **5. 热门题：什么情况下对象会直接进入老年代？**
+    - 答：① 大对象直接进老年代（CMS `PretenureSizeThreshold`，G1 超过 Region 一半进 Humongous 区）；② 长期存活对象年龄达阈值（默认 15）；③ 动态对象年龄判定（Survivor 中同龄或更小对象总和超一半）；④ Minor GC 后 Survivor 放不下触发空间分配担保
+
+- 核心重点速览（全图总结）
+  - **1. 内存模型：线程私有（栈/PC）+ 共享（堆/元空间）+ 堆外内存**
+    - 容器内 -Xmx 控在物理内存 60%-70%
+  - **2. 类加载：双亲委派防重复与篡改；SPI（JDBC）和 Tomcat 是最经典的打破双亲委派案例**
+  - **3. GC 选型：JDK 8+ 通用主力选 G1（Region + 可预测停顿），极低延迟/大堆选 JDK 21 分代 ZGC**
+  - **4. 生产启动必配：-Xms=-Xmx、MaxMetaspaceSize、GC 日志、HeapDumpOnOutOfMemoryError**
+  - **5. CPU 100% 排查：top → top -Hp → 16 进制**
+    - jstack（或 Arthas thread -n 3），警惕频繁 Full GC
+  - **6. OOM 排查：先分堆内/元空间/堆外，拿 heap.hprof 进 MAT 看支配树与 GC Roots 引用链**
+  - **7. 调优铁律：90% 的 GC 问题是代码问题（无分页查询/大对象/缓存泄漏），先修代码再调参数**

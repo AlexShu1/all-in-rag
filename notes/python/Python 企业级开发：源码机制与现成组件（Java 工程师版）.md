@@ -1,0 +1,404 @@
+# Python 企业级开发：源码机制与现成组件（Java 工程师版）
+
+> 来源：Python 官方文档、Starlette/pydantic/pytest 源码阅读与 PyPI 逐名核对 https://docs.python.org/zh-cn/3/
+
+- 零、怎么用这张图
+  - 定位：上一张解决“语法看不懂”，这张解决两件事
+    - 框架源码为什么写成那样：读 pydantic、pandas、FastAPI 不再迷路
+    - 企业场景有哪些现成组件：任务、限流、熔断、调度、可观测、打包一条条给
+  - 三种查法
+    - 源码看不懂机制 → 第一、二、三章
+    - 想找某场景的现成库 → 第四、五章（按场景组织）
+    - 拿不准选哪个 → 第六章（三问法 + 默认组合）
+  - 版本口径
+    - 语法与标准库以 3.12 为准（本机 all-in-rag 环境实测 3.12.7）
+    - 第三方 API 按本机实测版本标注（pydantic 2.14、SQLAlchemy 2.1、tenacity 9.2 等）
+    - 企业兼容底线建议 3.10+；3.9 已停止安全维护，新项目别选
+  - 安装名可信度
+    - 图中全部安装名已于 2026-12-07 在 PyPI 逐个核对存在
+    - 实际安装前可用 pip install --dry-run 包名 干跑预览（解析依赖但不落盘）
+
+- 一、源码阅读地图：拿到陌生代码先走这三层
+  - 1. 总原则：任何框架源码都分三层
+    - **API 层（你 import 的）：只看“登记了什么”，不抠实现**
+    - 协议层（约定钩子）：双下划线方法、装饰器、类创建回调
+    - 实现层（私有函数）：读不动先跳过，不影响理解主干
+    - 读法：先找“约定点”（装饰器/魔法名），再顺调用链走；别逐行读
+  - 2. 实例一：pydantic 的 @field_validator 为何不用手动注册
+    - @field_validator("字段名") 做两件事
+      - 把校验函数标记为“装饰器信息”，挂在模型类上待收集
+      - 模型类创建时统一收集，编译成校验器（pydantic-core，Rust 实现）
+    - **结论：字段校验是“类创建时收集”，不是“运行时扫描”**
+      - 所以跨字段校验用 model_validator(mode="after")，而不是 field_validator
+    - 运行期走的是编译产物，这就是 pydantic v2 快的原因
+  - 3. 实例二：pandas / flask 的“给类塞一堆属性”写法
+    - 本质：模块或实例当命名空间，把子模块的类集中“再导出”
+    - pandas 顶层用 PEP 562 的模块 __getattr__ 惰性导入（加速 import）
+      - 报 AttributeError 时去对应子模块找真实定义
+    - flask 顶层 __init__.py 直接 from .app import Flask
+    - flask-sqlalchemy 的 db = SQLAlchemy()：db.Model、db.session 是实例属性
+      - **Model 不是静态类，是运行时挂在实例上的动态生成基类**
+      - 记不住就 dir(db)，别按静态思维去源码里找“Model 类文件”
+  - 4. 给第三方类“加方法”的四种方式（读别人代码会撞见）
+    - 继承扩展：class MyDF(pd.DataFrame)（pandas 官方支持子类化）
+    - 猴子补丁：pd.DataFrame.my_method = my_func（升级即碎，慎用）
+    - 官方挂载点：df.attrs["meta"] = ...（pandas 提供的自由属性袋）
+    - **组合包装：写薄包装类持有原对象（企业首选，最稳）**
+
+- 二、魔法与运行期机制（框架源码的底层语法）
+  - 1. 描述符协议：__get__ / __set__ / __delete__
+    - 定义在“类属性”级别，拦截该属性的读取、赋值、删除
+    - __get__(self, instance, owner)：instance 是宿主对象；None 表示通过类访问
+    - **数据描述符（有 __set__）优先于实例 __dict__；非数据描述符会被实例属性遮蔽**
+    - **函数本身就是描述符，这正是“方法自动绑定 self”的原理**
+      - obj.method 等价于 method.__get__(obj, type(obj))
+    - property、classmethod、staticmethod 都是内置描述符
+    - 应用：ORM 字段拦截、惰性加载（cached_property）、校验框架
+  - 2. property 与 setter 的链式委托
+    - @property 定义 getter；@x.setter 定义 setter；@x.deleter 定义 deleter
+    - 原理：property 对象持有 fget/fset；.setter 返回新 property 替换旧的
+    - 企业用法：只读计算属性、赋值即校验、旧字段名兼容
+  - 3. MRO 与 super：多继承时方法到底调谁
+    - __mro__ 是线性化查找顺序（C3）；super() 指“MRO 的下一个”，不是父类
+    - 踩坑：Mixin 里 super().method() 找不到兜底实现
+      - 排查：print(type(obj).__mro__) 看继承链缺了谁
+  - 4. 元类（metaclass）：控制“类怎么被创建”
+    - class Meta(type)：__new__(mcls, name, bases, ns) 在 class 语句执行时触发
+    - 能做：收集类属性、改命名空间、登记子类、动态生成方法
+    - 真实用户：Enum、ABC、Django Model、pydantic 模型、SQLAlchemy 旧版声明基
+    - **现代替代：__init_subclass__（PEP 487）覆盖大部分场景**
+      - SQLAlchemy 2.0 的 DeclarativeBase 已改用它，不再依赖元类
+  - 5. __init_subclass__ 与 __set_name__
+    - __init_subclass__(cls, **kwargs)：每个子类创建时父类收到回调
+    - __set_name__(owner, name)：描述符创建时被告知“赋给了哪个属性名”
+    - 典型：列名自动推断、插件登记、字段名收集
+  - 6. __slots__
+    - 固定实例属性集合：没有 __dict__，省内存、访问更快
+    - 坑：多继承多个 slotted 父类会布局冲突；dataclass(slots=True) 即基于它
+  - 7. 泛型与 Protocol（读懂类型标注）
+    - Generic[T] + TypeVar（可 bound 约束）；3.12 可直接写 class Repo[T]
+    - Protocol：结构化接口，方法对上就算实现；@runtime_checkable 让 isinstance 可查
+    - 常见标注：Callable[[入参], 返回]、Awaitable、Literal、Annotated（pydantic 元数据）
+  - 8. 串起来：pydantic 字段收集全流程
+    - Field() 返回 FieldInfo → 作为类属性挂着
+    - 模型元类创建时扫描 annotations + FieldInfo → 生成 schema → 编译校验器
+    - 运行期校验走编译产物；model_config 控制行为（validate_assignment、extra）
+
+- 三、注册与装配机制（框架“自动生效”的原理）
+  - 1. 装饰器注册表：最常见套路
+    - 模块级 dict；装饰器把函数/类登记进去；框架按名取用或遍历
+    - **读源码先找“谁在读注册表”**
+      - 入口遍历处、按名字 get 的地方
+    - 自己写：def route(path): def deco(fn): ROUTES[path] = fn; return fn; return deco
+  - 2. FastAPI 路由：启动即收集
+    - @app.get("/x") 等价于 app.add_api_route("/x", fn)
+    - 启动时检查函数签名 → 生成依赖图 → 编译参数校验模型
+    - **import 即生效：模块被导入时注册动作已经执行完**
+  - 3. pytest 的三重发现
+    - conftest.py 自动向上收集，无需 import；测试文件 test_*.py、函数 test_*
+    - **fixture 按参数名注入：函数签名即依赖声明；scope 控制生命周期**
+    - 插件通过入口点组 pytest11 接入（见下节）
+  - 4. 入口点（entry-points）：跨包插件机制
+    - pyproject.toml 声明 [project.entry-points."组名"]；importlib.metadata 运行时发现
+    - 真实组名：pytest11（pytest 插件）、console_scripts（命令行）、mkdocs.plugins
+    - **等价 Java 的 SPI / ServiceLoader**
+  - 5. ABC 与 Protocol 做插件分发
+    - ABC：register() 注册或继承，issubclass 可判
+    - Protocol + runtime_checkable：isinstance 只查方法是否存在
+    - functools.singledispatch：按第一参数类型分派实现
+  - 6. 依赖注入的常见形态
+    - 无标准容器；三种主流：手写构造注入、FastAPI Depends、dependency-injector 库
+    - Depends 原理：参数即依赖声明，框架解析签名构造对象图（支持 yield 资源清理）
+  - 7. 生命周期与资源管理
+    - Starlette lifespan（asynccontextmanager）：yield 前启动、yield 后关闭
+      - 取代已废弃的 @app.on_event("startup")
+    - contextlib.ExitStack：管理数量不定的资源
+    - **异步里跑阻塞调用：asyncio.to_thread(fn)，否则卡死整个事件循环**
+  - 8. MCP：Agent 工具的注册与发现（企业新场景）
+    - Server：FastMCP 的 @mcp.tool() 注册；stdio 或 HTTP 传输
+    - Client：ClientSession.list_tools() 发现、call_tool() 调用
+    - Java 类比：把服务暴露/引用换成 JSON-RPC 的 tools/list、tools/call
+
+- 四、生产级库速查（第一批：任务、韧性、缓存、配置、可观测、数据校验）
+  - 读表说明
+    - 每行格式：库名（安装名）：用途；Java 类比写在子节点
+    - 同场景先查项目已用哪个，别重复引入
+    - 全部安装名已在 PyPI 逐个核对（2026-12-07）
+  - 1. 定时与后台任务
+    - **Celery（celery）：分布式任务队列**
+      - Java 类比 MQ + @Async；broker 常配 Redis/RabbitMQ
+      - worker：celery -A app worker；周期任务配 celery beat
+    - Flower（flower）：Celery 实时监控面板
+    - **APScheduler（apscheduler）：进程内定时调度**
+      - Java 类比 @Scheduled；Blocking / Background / AsyncIOScheduler 三种
+    - croniter（croniter）：解析 cron 表达式
+    - dramatiq（dramatiq）：比 Celery 简洁的任务队列
+    - rq（rq）：极简 Redis 队列
+    - huey（huey）：轻量队列（sqlite/redis 后端）
+    - arq（arq）：asyncio 原生任务队列
+    - taskiq（taskiq）：新一代 async 任务框架
+  - 2. 工作流与数据管道编排
+    - **Prefect（prefect）：Pythonic 工作流编排**
+    - Dagster（dagster）：数据资产视角的编排
+    - Apache Airflow（apache-airflow）：最广的工作流调度（DAG 文件）
+    - Temporal（temporalio）：持久化工作流引擎（可重放、强一致）
+  - 3. 韧性：重试、断路、限流
+    - **tenacity（tenacity）：最主流的重试库**
+      - @retry(stop=stop_after_attempt(3), wait=wait_exponential(max=10))
+      - 支持异步函数；按异常类型重试 retry_if_exception_type
+    - backoff（backoff）：装饰器式重试（老牌）
+    - stamina（stamina）：生产级重试新选择（带环境开关）
+    - **pybreaker（pybreaker）：同步断路器；Java 类比 Resilience4j**
+    - aiobreaker（aiobreaker）：异步断路器
+    - limits（limits）：通用限流（多种存储后端）
+    - aiolimiter（aiolimiter）：asyncio 限流
+    - **slowapi（slowapi）：FastAPI/Starlette 限流封装**
+    - fastapi-limiter（fastapi_limiter）：基于 Redis 的接口限流
+  - 4. 缓存
+    - **cachetools（cachetools）：LRU/TTL 本地缓存；Java 类比 Caffeine**
+    - diskcache（diskcache）：磁盘持久缓存（SQLite 后端）
+    - aiocache（aiocache）：异步缓存抽象（memory/redis 后端）
+    - dogpile.cache（dogpile.cache）：带防击穿的缓存（老牌）
+  - 5. 配置与依赖注入
+    - python-dotenv（dotenv）：读 .env 文件
+    - **pydantic-settings（pydantic_settings）：类型安全配置**
+      - Java 类比 @ConfigurationProperties；支持 .env 与环境变量
+    - **dynaconf（dynaconf）：多环境多源配置（类 Spring profiles）**
+    - hydra-core（hydra）+ omegaconf（omegaconf）：层级配置（ML 常用）
+    - dependency-injector（dependency_injector）：容器式 DI
+    - inject（inject）/ punq（punq）/ lagom（lagom）：轻量 DI
+  - 6. 日志、追踪、指标与剖析
+    - **structlog（structlog）：结构化日志；Java 类比 logback JSON encoder**
+    - loguru（loguru）：开箱即用日志
+    - python-json-logger（pythonjsonlogger）：logging 的 JSON 格式化
+    - rich（rich）：终端彩色/表格/进度条
+    - OpenTelemetry（opentelemetry-*）：分布式追踪与指标
+      - 安装：opentelemetry-api + opentelemetry-sdk
+      - Web 插桩：opentelemetry-instrumentation-fastapi
+    - **prometheus-client（prometheus_client）：暴露 /metrics 指标**
+    - sentry-sdk（sentry_sdk）：错误聚合上报
+    - pyinstrument（pyinstrument）：采样式 profiler
+    - **py-spy（py-spy）：无侵入 attach 运行中进程（命令行）**
+    - scalene（scalene）：CPU/内存综合剖析
+    - memray（memray）：内存火焰图
+    - icecream（icecream）/ snoop（snoop）/ devtools（devtools）：调试打印三件套
+  - 7. 数据校验与序列化
+    - **pydantic（pydantic）：模型校验事实标准**
+      - v2 API：model_validate / model_dump；v1 的 parse_obj、.dict() 已弃用
+    - pydantic-extra-types（pydantic_extra_types）：手机号、国家码等扩展类型
+    - email-validator（email_validator）：pydantic 的 EmailStr 依赖它
+    - attrs（attr）/ cattrs（cattr）：老牌结构体与双向转换
+    - **msgspec（msgspec）：最快序列化 + 校验（struct 类型）**
+    - marshmallow（marshmallow）：schema 校验老牌
+    - mashumaro（mashumaro）：快速序列化框架
+    - dacite（dacite）：dict 转 dataclass
+    - pandera（pandera）：DataFrame 校验
+    - great-expectations（great_expectations）：数据质量平台
+    - beartype（beartype）/ typeguard（typeguard）：运行时类型检查
+  - 8. 时间、中文文本与业务工具
+    - python-dateutil（dateutil）：relativedelta、模糊解析
+    - arrow（arrow）/ pendulum（pendulum）：流式日期 API；Java 类比 Joda-Time
+    - dateparser（dateparser）：多语言自然语言日期
+    - **holidays（holidays）：全球节假日；chinesecalendar（chinesecalendar）：中国调休 is_workday**
+    - workalendar（workalendar）：多国工作日
+    - babel（babel）：i18n 与本地化格式
+    - pypinyin（pypinyin）：汉字转拼音
+    - opencc（opencc）：简繁转换（纯 Python 版装 opencc-python-reimplemented）
+    - zhconv（zhconv）：轻量简繁转换
+    - jieba（jieba）：中文分词
+    - rapidfuzz（rapidfuzz）/ thefuzz（thefuzz）：模糊字符串匹配
+    - cn2an（cn2an）：中文数字与阿拉伯数字互转
+    - phonenumbers（phonenumbers）：手机号解析校验
+    - geopy（geopy）：地理编码与距离计算
+
+- 五、生产级库速查（第二批：Web、HTTP、DB、安全、文件、测试、质量、打包）
+  - 1. Web 框架与服务器
+    - **FastAPI（fastapi）：现代 API 框架；Java 类比 Spring Boot Web**
+    - **Starlette（starlette）：FastAPI 底层的 ASGI 工具集（路由/中间件/TestClient）**
+    - Flask（flask）：轻量 WSGI 框架
+    - Django（django）：全家桶（ORM/admin/认证）；djangorestframework（rest_framework）
+    - litestar（litestar）：高性能 ASGI 新框架
+    - sanic（sanic）/ quart（quart）：异步框架（quart 是 Flask 风格 asyncio 版）
+    - tornado（tornado）：长连接老牌框架
+    - strawberry-graphql（strawberry）/ graphene（graphene）：GraphQL 服务端
+    - sqladmin（sqladmin）：SQLAlchemy 后台管理界面
+    - python-multipart（python-multipart）：表单与文件上传解析（FastAPI 必备）
+      - 新版本 import 名为 python_multipart，旧名 multipart
+    - sse-starlette（sse_starlette）：SSE 推送（EventSourceResponse）
+    - itsdangerous（itsdangerous）：签名 token（下载链接、邮箱确认）
+    - jinja2（jinja2）：模板引擎；Java 类比 Thymeleaf
+    - 服务器选型：uvicorn / gunicorn / hypercorn / granian / waitress
+      - uvicorn（uvicorn）：ASGI 服务器首选
+      - gunicorn（gunicorn）：WSGI 进程管理器（同步框架经典组合）
+      - hypercorn（hypercorn）支持 HTTP/2；granian（granian）为 Rust 实现
+      - waitress（waitress）：Windows 下的 WSGI 服务器
+      - 新版 uvicorn 自带 --workers；gunicorn 的 uvicorn worker 集成已弃用
+      - 新版 uvicorn 自带 --workers；gunicorn 的 uvicorn worker 集成已弃用
+  - 2. HTTP、RPC 与消息
+    - requests（requests）：同步 HTTP；Session 复用连接池
+    - **httpx（httpx）：同步 + 异步 HTTP；Java 类比 WebClient**
+    - aiohttp（aiohttp）：异步 HTTP 客户端与服务端
+    - websockets（websockets）/ websocket-client（websocket）/ python-socketio（socketio）
+    - paho-mqtt（paho-mqtt）：MQTT 客户端
+    - nats-py（nats）：NATS 消息系统
+    - pika（pika）/ aio-pika（aio_pika）：RabbitMQ 客户端
+    - kafka-python（kafka）/ confluent-kafka（confluent_kafka）/ aiokafka（aiokafka）
+    - pyzmq（zmq）：ZeroMQ
+    - grpcio（grpc）+ grpcio-tools（grpc_tools）：gRPC 与 stub 生成
+    - yarl（yarl）：URL 构建工具（aiohttp 的依赖）
+  - 3. 数据库与存储客户端
+    - **SQLAlchemy（sqlalchemy）：ORM 事实标准；Java 类比 Hibernate**
+      - 2.0 风格：Mapped 注解列、select() 查询、session.get(Model, id)
+      - 1.x 的 Query.get 已移除，读老代码注意
+    - SQLModel（sqlmodel）：pydantic + SQLAlchemy（FastAPI 作者出品）
+    - **alembic（alembic）：数据库迁移；Java 类比 Flyway**
+    - psycopg（psycopg）/ psycopg2-binary（psycopg2）：PostgreSQL 驱动
+    - **asyncpg（asyncpg）：PostgreSQL 异步驱动（性能最好）**
+    - aiomysql（aiomysql）/ pymysql（pymysql）：MySQL 驱动
+    - pymongo（pymongo）/ motor（motor）：MongoDB 同步/异步
+    - beanie（beanie）：MongoDB ODM（基于 pydantic）
+    - tortoise-orm（tortoise）：异步 ORM；peewee（peewee）：轻量 ORM
+    - **redis（redis）：Redis 客户端（redis.asyncio 支持异步）**
+    - elasticsearch（elasticsearch）/ opensearch-py（opensearchpy）
+    - **向量库：pymilvus（pymilvus）/ qdrant-client（qdrant_client）/ chromadb（chromadb）**
+  - 4. 认证、加密与安全
+    - **cryptography（cryptography）：底层加密库（首选）**
+    - pycryptodome（pycryptodome）：AES、国密 SM4 等（import Crypto）
+    - **PyJWT（jwt）：JWT 签发与校验**
+    - python-jose（jose）：JWT/JWK；历史 CVE 较多，新项目选 PyJWT
+    - **authlib（authlib）：OAuth2/OIDC 客户端与资源服务器；Java 类比 Spring Security OAuth**
+    - oauthlib（oauthlib）：OAuth 底层协议库
+    - pyotp（pyotp）：TOTP 两步验证
+    - argon2-cffi（argon2）/ bcrypt（bcrypt）：密码哈希（passlib 已停滞，新代码直接用）
+    - qrcode（qrcode）：二维码生成
+    - bandit（bandit）：代码安全扫描
+    - pip-audit（pip-audit）/ safety（safety）：依赖漏洞扫描
+  - 5. 文件、云存储、Office 与邮件
+    - **boto3（boto3）：AWS S3 SDK；Java 类比 aws-java-sdk-s3**
+    - aioboto3（aioboto3）：boto3 的 asyncio 包装
+    - minio（minio）：MinIO 私有对象存储客户端
+    - oss2（oss2）：阿里云 OSS；cos-python-sdk-v5（cos-python-sdk-v5）：腾讯云 COS
+    - fsspec（fsspec）：统一文件抽象（本地/S3/HDFS 一套 API）
+    - aiofiles（aiofiles）：异步文件读写
+    - paramiko（paramiko）/ asyncssh（asyncssh）：SSH 与 SFTP
+    - psutil（psutil）：系统与进程指标
+    - sh（sh）/ pexpect（pexpect）/ plumbum（plumbum）：shell 调用
+    - pypdf（pypdf）：PDF 合并拆分；pymupdf（fitz）：渲染与文本
+    - pdfplumber（pdfplumber）：PDF 表格抽取
+    - reportlab（reportlab）/ fpdf2（fpdf）：生成 PDF；weasyprint（weasyprint）：HTML 转 PDF
+    - python-docx（docx）：Word 读写；docxtpl（docxtpl）：Word 模板填充；python-pptx（pptx）
+    - aiosmtplib（aiosmtplib）：异步发邮件；Java 类比 JavaMail
+    - markdown（markdown）/ mistune（mistune）：Markdown 转 HTML；bleach（bleach）：HTML 净化
+    - beautifulsoup4（bs4）/ lxml（lxml）/ selectolax（selectolax）：HTML 解析
+  - 6. 测试工具链
+    - **pytest（pytest）：fixture、参数化、插件生态（事实标准）**
+    - pytest-asyncio（pytest-asyncio）：异步测试
+    - pytest-cov（pytest-cov）/ coverage（coverage）：覆盖率
+    - pytest-mock（pytest-mock）：mocker 夹具；pytest-xdist（pytest-xdist）：并行跑
+    - pytest-httpx（pytest-httpx）/ respx（respx）：HTTP mock（异步）
+    - responses（responses）/ aioresponses（aioresponses）：HTTP mock（请求库）
+    - pytest-benchmark（pytest-benchmark）：基准测试
+    - pytest-timeout（pytest-timeout）：超时控制；pytest-bdd（pytest-bdd）：行为驱动
+    - hypothesis（hypothesis）：属性测试（自动生成用例）
+    - freezegun（freezegun）/ time-machine（time_machine）：冻结时间
+    - factory-boy（factory_boy → import factory）/ faker（faker）：造测试数据
+    - **testcontainers（testcontainers）：测试里起真实数据库容器**
+    - tox（tox）/ nox（nox）：多环境矩阵执行
+    - mutmut（mutmut）：变异测试（检验用例有效性）
+    - **locust（locust）：压测工具；Java 类比 JMeter**
+    - schemathesis（schemathesis）：从 OpenAPI 自动生成 API 测试
+  - 7. 代码质量工具（命令行，代码里不 import）
+    - **ruff（ruff）：lint + format 一体，企业新默认**
+    - black（black）/ isort（isort）：格式化与 import 排序（老组合）
+    - **mypy（mypy）/ pyright（pyright）：静态类型检查**
+    - pylint（pylint）/ flake8（flake8）：老牌 lint
+    - semgrep（semgrep）：规则化代码扫描
+    - **pre-commit（pre-commit）：提交前钩子统一入口**
+    - **import-linter（import-linter）：分层约束；Java 类比 ArchUnit**
+    - vulture（vulture）：死代码检测
+  - 8. CLI、文档、打包与加速
+    - click（click）：命令行框架；typer（typer）：基于类型注解的 CLI
+    - sphinx（sphinx）：文档与 API 文档；mkdocs（mkdocs）+ mkdocs-material：项目文档站
+    - pdoc（pdoc）/ mkdocstrings（mkdocstrings）：从 docstring 生成文档
+    - build（build）+ twine（twine）：打包上传 PyPI；Java 类比 mvn deploy
+    - hatch（hatch）/ flit（flit）/ poetry（poetry）/ pdm（pdm）：项目管理器
+    - **uv（uv）：极速包管理与锁文件**
+    - pyinstaller（pyinstaller）/ nuitka（nuitka）：打包为可执行文件
+    - shiv（shiv）/ pex（pex）：zipapp 可执行包
+    - cibuildwheel（cibuildwheel）/ maturin（maturin）：C/Rust 扩展打包
+    - cython（cython）/ numba（numba）/ mypyc（mypyc）：Python 代码加速
+    - pybind11（pybind11）/ cffi（cffi）：绑定 C/C++ 库
+  - 9. 并发、计算与数据
+    - **anyio（anyio）：asyncio/trio 统一 API（Starlette、httpx 的底层）**
+    - trio（trio）：另一套异步运行时
+    - **uvloop（uvloop）：libuv 事件循环（提速明显）**
+    - dask（dask）/ ray（ray）：分布式计算；joblib（joblib）：并行与缓存
+    - numpy（numpy）/ pandas（pandas）/ polars（polars）：数组与表格三件套
+    - pyarrow（pyarrow）：Parquet 列式存储
+    - openpyxl（openpyxl）/ xlsxwriter（xlsxwriter）：Excel 读写
+    - python-calamine（python_calamine）：快速读 Excel（Rust 实现）
+    - **duckdb（duckdb）：嵌入式分析 SQL（分析界的 SQLite）**
+  - 10. 序列化格式与杂项
+    - **orjson（orjson）：最快的 JSON 库**
+    - msgpack（msgpack）：二进制序列化；xmltodict（xmltodict）：XML 与 dict 互转
+    - PyYAML（yaml）：YAML；tomli（tomli）：3.11 前读 TOML
+    - protobuf（google.protobuf）：Protocol Buffers
+    - xxhash（xxhash）/ mmh3（mmh3）/ blake3（blake3）：非加密哈希
+    - python-ulid（ulid）/ nanoid（nanoid）/ shortuuid（shortuuid）：短 ID
+
+- 六、选型决策路径：三问法
+  - 1. 第一问：标准库够不够
+    - json、csv、urllib、logging、concurrent.futures、asyncio、dataclasses、re、pathlib
+    - 小脚本尽量零第三方依赖
+  - 2. 第二问：项目生态约束是什么
+    - FastAPI 系：pydantic + pydantic-settings + httpx + SQLAlchemy/SQLModel + uvicorn
+    - Django 系：自带 ORM/auth/admin + DRF + Celery
+    - 数据系：pandas/polars + pyarrow + duckdb + prefect/dagster
+    - **同场景只引入一个库**
+      - 依赖树越长，升级与安全审计越痛
+  - 3. 第三问：维护成本与许可证
+    - 看最近发版时间、issue 响应速度、是否过 1.0
+    - 商用项目避开 GPL 传染许可证；优先 MIT/BSD/Apache
+  - 4. 可直接抄的默认组合
+    - **API 服务：FastAPI + pydantic v2 + SQLAlchemy 2.0 + alembic**
+      - 配 redis + httpx + structlog + OTel + pytest + ruff
+    - **后台任务：celery（MQ 型）或 arq（asyncio 型）；进程内定时 APScheduler**
+    - 数据管道：pandas/polars + pyarrow + duckdb + prefect
+
+- 七、常见疑难与踩坑（读源码与选型高频）
+  - 1. 依赖声明与实际 import 不一致
+    - **deptry（deptry）扫描“未声明却 import”和“声明了却没用”**
+  - 2. 反爬站抓不到（TLS 指纹检测）
+    - curl_cffi（curl_cffi）：模拟浏览器 TLS 指纹
+  - 3. OpenAPI/JSON Schema 转 pydantic 模型
+    - datamodel-code-generator（datamodel-code-generator，命令行）
+  - 4. python-jose 有历史 CVE（2024-33663/33664）
+    - **新项目用 PyJWT + cryptography 替代**
+  - 5. SQLAlchemy 2.0 移除 Query.get
+    - 老代码 session.query(User).get(id) 报错；改 session.get(User, id)
+  - 6. FastAPI 表单接口 422
+    - 缺 python-multipart，安装即可
+  - 7. 异步框架里用同步驱动导致卡死
+    - **换异步驱动（asyncpg/aiomysql/redis.asyncio），或 asyncio.to_thread 包阻塞调用**
+  - 8. asyncio 任务“静默消失”
+    - 无引用的任务可能被垃圾回收；用 TaskGroup（3.11+）或保留引用加 done 回调
+  - 9. pydantic v1 与 v2 API 差异速记
+    - parse_obj → model_validate；.dict() → model_dump；.json() → model_dump_json
+    - class Config → model_config；@validator → @field_validator
+  - 10. import 名不等于安装名（再提醒）
+    - beautifulsoup4 → bs4；PyYAML → yaml；python-dotenv → dotenv；opencv-python → cv2
+    - 反查：importlib.metadata.packages_distributions()（3.10+）
+  - 11. pip 干跑与版本预览
+    - pip install --dry-run 包名；pip index versions 包名
+
+- 核心重点速览（全图总结）
+  - **1. 源码三层：API 层看登记、协议层找约定（魔法方法与装饰器）、实现层先跳过**
+  - **2. 描述符协议是属性拦截的总原理；property、方法绑定、ORM 字段都源于它**
+  - **3. 元类收集字段（pydantic/Django/SA 旧版）；新代码优先 __init_subclass__ 与 __set_name__**
+  - **4. “import 即生效”的真相：模块导入时注册已执行；装饰器注册表是第一套路**
+  - **5. entry-points 就是 Python 的 SPI；pytest 插件（pytest11 组）这样被发现**
+  - **6. 任务选型：celery（MQ 队列）、APScheduler（进程内定时）、prefect/airflow（DAG 编排）**
+  - **7. 韧性标配：tenacity 重试 + pybreaker/aiobreaker 断路 + slowapi 限流 + cachetools 缓存**
+  - **8. 可观测标配：structlog 日志 + OTel 追踪 + prometheus_client 指标 + py-spy 剖析**
+  - **9. 测试标配：pytest 全家桶 + testcontainers 真实依赖 + locust 压测 + mutmut 变异验证**
+  - **10. 质量与分发：ruff + mypy + pre-commit + pip-audit + import-linter；uv 加速安装**

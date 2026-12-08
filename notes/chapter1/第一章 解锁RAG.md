@@ -1,0 +1,303 @@
+# 第一章 解锁RAG
+
+> 来源：all-in-rag 第一章 解锁RAG https://datawhalechina.github.io/all-in-rag/#/chapter1/01_RAG_intro
+
+- 第一节 RAG简介
+  - 一、什么是 RAG？
+    - 1.1 核心定义
+      - **本质：RAG（Retrieval-Augmented Generation）解决 LLM“知其然不知其所以然”问题**
+      - **核心：参数化知识（模型权重中固化的模糊“记忆”）与非参数化知识（外部知识库）相结合**
+        - 非参数化知识：精准、可随时更新的外部数据
+      - 运作逻辑：LLM 生成前先检索外部知识库获取相关信息并融入生成 → 提升准确性与时效性
+      - **一句话总结：RAG 让 LLM 学会“开卷考试”，既用自身所学，也能随时查阅外部资料**
+    - 1.2 技术原理
+      - （1）检索阶段：寻找“非参数化知识”
+        - 知识向量化：嵌入模型（Embedding Model）将外部知识库编码为向量索引（Index），存入向量数据库
+        - **语义召回：用同一嵌入模型将问题向量化，相似度搜索（Similarity Search）锁定最相关文档片段**
+      - （2）生成阶段：融合两种知识
+        - 上下文整合：生成模块接收检索送来的相关文档片段与用户原始问题
+        - 指令引导生成：遵循 Prompt 整合上下文与问题，引导 LLM（如 DeepSeek）有理有据生成
+      - 图 1-1：RAG 双阶段架构示意图
+    - 1.3 技术演进分类
+      - **演进：从简单到复杂，大致分为三个阶段（图 1-2）**
+      - 表 1-1 三阶段对比
+        - 初级 RAG（Naive RAG）
+          - 流程：离线索引；在线 检索 → 生成
+          - 特点：基础线性流程
+          - 关键技术：基础向量检索
+          - 局限：效果不稳定，难以优化
+        - 高级 RAG（Advanced RAG）
+          - 流程：离线索引；在线增加检索前、检索后等环节
+          - 特点：增加检索前后的优化步骤
+          - 关键技术：查询重写（Query Rewrite）、结果重排（Rerank）
+          - 局限：流程相对固定，优化点有限
+        - 模块化 RAG（Modular RAG）
+          - 流程：积木式可编排流程
+          - 特点：模块化、可组合、可动态调整
+          - 关键技术：动态路由（Routing）、查询转换（Query Transformation）、多路融合（Fusion）
+          - 局限：系统复杂性高
+      - 概念：离线指提前完成的数据预处理（如索引构建）；在线指用户发起请求后的实时处理流程
+  - 二、为什么要使用 RAG？
+    - 2.1 技术选型：RAG vs. 微调
+      - **选型原则：优先选择对模型改动最小、成本最低的方案**
+      - **选型顺序：提示词工程（Prompt Engineering）→ 检索增强生成 → 微调（Fine-tuning）**
+      - 选型路径图两个维度（图 1-3）
+        - **横轴“LLM 优化”：从左到右修改越深；提示工程与 RAG 完全不改模型权重，微调直接修改模型参数**
+        - 纵轴“上下文优化”：从下到上增强越高；提示工程只优化提问，RAG 引入外部知识库丰富上下文
+      - 三步选择路径
+        - 先尝试提示工程：精心设计提示词引导模型，适用于任务简单、模型已有相关知识的场景
+        - 再选择 RAG：模型缺乏特定或实时知识无法回答时，用外挂知识库提供上下文信息
+        - **最后考虑微调：目标是改变模型“如何做”（行为/风格/格式）而非“知道什么”（知识）**
+          - 例：遵循独特输出格式、模仿特定人物对话风格、把复杂指令“蒸馏”进模型权重
+      - **RAG 填补通用模型与专业领域间的鸿沟，对四类 LLM 局限尤其有效（表 1-2）**
+        - 静态知识局限 → 实时检索外部知识库，支持动态更新
+        - 幻觉（Hallucination）→ 基于检索内容生成，错误率降低
+        - 领域专业性不足 → 引入领域特定知识库（如医疗/法律）
+        - 数据隐私风险 → 本地化部署知识库，避免敏感数据泄露
+    - 2.2 关键优势
+      - （1）准确性与可信度的双重提升
+        - **最核心价值：突破模型预训练知识限制；补充专业领域知识盲区，提供参考材料抑制幻觉**
+        - 论文研究：RAG 生成内容在具体性和多样性上显著优于纯 LLM
+        - **可溯源性：每条回答都能找到对应原始文档出处，“有据可查”提高法律、医疗等严肃场景可信度**
+      - （2）时效性保障
+        - 解决 LLM 固有的知识时滞问题：不知道训练截止日期之后发生的事
+        - **“索引热拔插”（Index Hot-swapping）：知识库独立于模型动态更新，无需重新训练模型**
+          - 新政策、新数据入库后立刻就能被检索到，像换存储卡一样瞬间切换世界知识库
+      - （3）显著的综合成本效益
+        - 避免高频微调带来的巨额算力成本
+        - 外部知识辅助下可用参数量更小的基础模型达到类似效果，直接降低推理成本
+        - 减少将海量知识强行“塞入”模型权重所需的计算资源消耗
+      - （4）灵活的模块化可扩展性
+        - 多源集成：PDF、Word、网页数据统一构建进知识库
+        - 模块化设计：检索与生成解耦，可独立优化检索组件（如更换 Embedding 模型），便于长期迭代
+    - 2.3 适用场景风险分级
+      - 表 1-3：RAG 在不同风险等级场景中的适用性
+        - 低风险：翻译/语法检查 → 高可靠性
+        - 中风险：合同起草/法律咨询 → 需结合人工审核
+        - 高风险：证据分析/签证决策 → 需严格质量控制机制
+  - 三、如何上手 RAG？
+    - 3.1 基础工具链选择
+      - 开发模式：LangChain、LlamaIndex 等框架快速集成；也可不依赖框架原生开发，流程控制更精细
+        - 原文提示：在 AI 编程辅助下，原生开发并非难事
+      - 记忆载体（向量库）：Milvus、Pinecone 适合大规模；FAISS、Chroma 轻量或本地化；按规模决定
+      - 评估工具：后期引入 RAGAS、TruLens 等自动化工具量化效果
+    - 3.2 四步构建最小可行系统（MVP）
+      - （1）数据准备与清洗：系统的地基
+        - 将 PDF、Word 等多源异构数据标准化
+        - **分块策略：按语义段落切分而非固定字符数，避免信息在切割中支离破碎**
+      - （2）索引构建：切分文本经嵌入模型转为向量存入数据库；关联元数据（来源、页码）便于精确引用
+      - （3）检索策略优化：不依赖单一向量搜索
+        - **混合检索（向量+关键词）提升召回率**
+        - 引入重排序模型对检索结果二次精选，确保 LLM 看到的都是精华
+      - **（4）生成与提示工程：设计清晰 Prompt 模板；明确要求“不知道就说不知道”，防止幻觉**
+    - 3.3 新手友好方案
+      - 快速验证想法：FastGPT、Dify 可视化知识库平台，封装复杂 RAG 流程，上传文档即用
+      - 开发者起手：LangChain4j Easy RAG、GitHub 开源模板 TinyRAG
+    - 3.4 进阶与挑战
+      - 进阶聚焦：如何评估、诊断并突破 RAG 固有瓶颈
+      - （1）评估维度与挑战
+        - 检索相关性：找到的内容是否包含答案
+        - 生成质量：语义准确性（回答意思是否正确）+ 词汇匹配度（专业术语是否使用得当）
+        - **挑战 检索依赖性：检索召回错误信息，再强的 LLM 也会“一本正经地胡说八道”**
+        - **挑战 多跳推理：跨多个文档综合分析，常见 RAG 架构普遍吃力**
+      - （2）优化方向与架构演进
+        - 性能层面：索引分层（高频数据启用缓存）、多模态扩展（支持图像/表格检索）
+        - 架构层面：线性流程正被更复杂的设计模式取代
+          - 分支模式：并行处理多路检索
+          - 循环模式：自我修正
+        - 灵活架构是通往更智能 RAG 的必由之路
+  - 四、RAG 已死？
+    - “RAG 已死”论调的两个来源
+      - 长上下文窗口能力提升，被认为能暴力“消化”海量文本，不再需要复杂检索系统
+      - 批评 RAG 术语过于宽泛，模糊了技术细节，反而阻碍理解与优化
+    - 反驳：“换名游戏”恰恰说明该论调的表面化——新瓶装 RAG 这坛不断陈化的老酒
+    - LKE（大模型知识管理专家系统）名字的三要素
+      - L（Large Language Model）：强调系统的驱动力是大语言模型
+      - K（Knowledge Management）：像知识管理员，精准检索所需知识，辅助大模型高阶应用
+      - E（Expert）：像专家一样经路由、分析、融合、修正等步骤给出答案（生成）、解决问题
+    - Transformer 类比：GPT（Decoder-only）与 BERT（Encoder-only）都称“基于 Transformer”
+      - 含义：标签抓住一次技术范式的核心飞跃，成为技术时代的象征
+    - **RAG 核心：内在参数化知识与外部非参数化知识相结合；思想不变，加多少模块仍是同一框架演进**
+    - **结论：“RAG 已死”是伪命题，RAG 作为概念活得很好**
+      - 正像 Transformer 一样成为不断吸收新技术、不断进化的基础架构范式
+      - 生命力正在于它的“面目全非”和“包罗万象”
+    - **本教程目标：绘制 RAG 全貌的清晰地图；能解构每个模块后，叫 RAG 还是 LKE 都无关紧要**
+    - 提醒：RAG 技术仍在快速发展中，可持续关注学术和工业界最新进展
+    - 参考文献
+      - [Genesis (2025). Retrieval-Augmented Text Generation](https://www.researchgate.net/publication/391141346_Retrieval-Augmented_Generation_Methods_Applications_and_Challenges)
+      - [Gao et al. (2023). Retrieval-Augmented Generation for Large Language Models: A Survey](https://arxiv.org/abs/2312.10997)
+      - [Lewis et al. (2020). Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks](https://arxiv.org/abs/2005.11401)
+      - [Gao et al. (2024). Modular RAG: LEGO-like Reconfigurable Frameworks](https://arxiv.org/abs/2407.21059)
+      - [TinyRAG: GitHub 项目](https://github.com/KMnO4-zx/TinyRAG)
+- 第二节 准备工作
+  - 定位：主推两种基于浏览器的集成开发环境，手机、平板、电脑随时上号运行代码
+  - 一、大模型 API 配置
+    - 1.1 AIHubmix API 申请
+      - 平台背景：美国特拉华州注册，一站式聚合全球主流 AI 模型
+      - 模型时效：最新模型发布当天、最晚不超过 1 周即支持
+      - 完全对接云厂商：OpenAI→Azure、Gemini→Google、Claude→AWS、开源→知名云厂商或推理公司
+      - 稳定性：服务器在美国谷歌云集群部署，多端点路由机制，比直连官方更稳定
+      - **免费模型足够完成项目学习**
+      - 还提供很多嵌入和重排序的国内外模型，RAG 领域常用
+      - 申请步骤
+        - 访问平台，注册/登录（邮箱或手机号）
+        - 模型筛选：模型页面标签选“免费”
+        - 密钥管理：默认已有密钥可直接复制，也可创建 Key（填名称）后使用
+    - 1.2 DeepSeek API 申请
+      - 步骤：访问开放平台 → 注册/登录 → 左侧 API Keys → 创建 API key（名称需不重复）
+      - **注意：密钥出于安全原因只完整显示一次，须立即复制并保存在安全的地方**
+  - 二、GitHub Codespaces 环境配置（推荐）
+    - 前提：需能流畅访问 GitHub，否则改用 Cloud Studio
+    - 定位：GitHub 云端服务，浏览器中创建/编辑/运行代码，预配置编辑器、终端、调试工具
+    - 2.1 创建Codespaces
+      - 流程：Fork 项目 → Code → Codespaces → New codespace
+      - 再次进入：找到新建的存储库，点击进入 codespace 环境
+      - 额度设置：账户设置的 codespace 设置中调整挂起时间（过长浪费额度）
+        - 免费账号提供单核 120 小时额度
+    - 2.2 python环境配置
+      - 先更新系统软件包：sudo apt update / sudo apt upgrade
+      - 安装 Miniconda：默认路径 /home/ubuntu/miniconda3，初始化输入 yes 加入 PATH
+      - 验证：source ~/.bashrc 后 conda --version 显示版本号即成功
+    - 2.3 API配置
+      - vim 编辑 ~/.bashrc，末尾添加 export DEEPSEEK_API_KEY=你的密钥
+      - 用 AIHubmix 平台可改用 AIHUBMIX_API_KEY，便于区分
+      - 注意：密钥值不要带 []；Esc 后输入 :wq 保存退出
+      - 执行 source ~/.bashrc 使环境变量生效
+    - 2.4 创建并激活虚拟环境
+      - 创建：conda create --name all-in-rag python=3.12.7（出现选项直接回车）
+      - 激活：conda activate all-in-rag
+      - 依赖安装：cd code 后 pip install -r requirements.txt；grpcio 版本报错无需在意
+  - 三、Cloud Studio 环境配置（国内环境推荐）
+    - 定位：腾讯云基于浏览器的 IDE，支持 CPU 与 GPU 访问
+    - 免费额度：听说一个月 50 小时
+    - 3.1 应用创建
+      - 流程：注册/微信登录 → 创建应用 → 从 Git 仓库导入 → 输入仓库地址，自动生成标题和描述
+      - 注意：应用描述中不要包含网址
+      - 再次进入：应用管理页面找到应用，选择编写代码
+    - 3.2 python环境配置
+      - 步骤：更新软件包 → su ubuntu 切换普通用户 → 安装 Miniconda（同 Codespaces）
+    - 3.3 API配置：与 Codespaces 完全相同（vim ~/.bashrc 添加环境变量）
+    - 3.4 创建并激活虚拟环境
+      - 创建与激活：conda create --name all-in-rag python=3.12.7 → conda activate all-in-rag
+      - 额外步骤：sudo chown -R ubuntu:ubuntu code models 配置文件权限
+      - 依赖安装：cd code 后 pip install -r requirements.txt（grpcio 报错无需在意）
+  - 四、windows环境配置（使用Cloud Studio 或 Codespaces 可跳过此步骤）
+    - 4.1 API配置
+      - 图形界面路径：此电脑 → 属性 → 高级系统设置 → 环境变量
+      - 新建用户变量：变量名 DEEPSEEK_API_KEY，变量值为 Deepseek 密钥
+    - 4.2 安装Miniconda
+      - 下载：优先清华开源软件镜像站（速度更快），选最新 .exe；也可从 Miniconda 官网下载
+      - 安装要点：安装类型选 Just Me；路径保持默认或选不含中文和空格的路径
+      - 注意：不要勾选“Add Miniconda3 to my PATH environment variable”，稍后手动配置
+      - 手动配置环境变量：系统变量 Path 新增三条：Miniconda3 根目录、Scripts、Library\bin
+    - 4.3 配置 Conda 镜像源
+      - 目的：加快 conda 安装包速度；添加清华镜像 main、free 频道
+      - 同时设置 show_channel_urls yes；conda config --show channels 查看已添加的源
+  - 五、项目代码拉取（使用Cloud Studio 或 Codespaces 可跳过此步骤）
+    - 5.1 安装 Git
+      - Windows：官网下载安装程序，默认设置完成安装
+      - macOS：brew install git；Linux（Ubuntu）：sudo apt-get install git
+      - 验证：git --version 显示版本号即成功
+    - 5.2 克隆项目代码
+      - 进入存放目录后 git clone https://github.com/datawhalechina/all-in-rag.git
+      - 代码存放在当前目录的 all-in-rag 文件夹中
+    - 5.3 创建并激活虚拟环境
+      - 推荐用已配置好的 Miniconda：conda create --name all-in-rag python=3.12.7
+      - 激活：conda activate all-in-rag
+      - 依赖安装：cd code 后 pip install -r requirements.txt
+- 第三节 四步构建RAG
+  - 目标：用 LangChain 和 LlamaIndex 框架完成第一个 RAG 应用的实现与运行
+    - [LangChain 文档](https://python.langchain.com/docs/introduction/)
+    - [LlamaIndex 文档](https://docs.llamaindex.ai/en/stable/)
+  - 示例内容：加载本地 Markdown 文档 → 嵌入模型处理文本 → 结合 LLM 回答与文档内容相关的问题
+  - 一、启动虚拟环境
+    - 1.1 激活虚拟环境
+      - 激活命令：conda activate all-in-rag（前提：已按第二节创建同名 Conda 环境）
+      - Cloud Studio 注意：确认当前是用户环境，不是则运行 su ubuntu 切换
+    - 1.2 切换到项目目录
+      - cd code/C1；每章代码存放在 code/Cx 目录（x 为章节编号）
+  - 二、运行RAG示例代码
+    - 运行：python 01_langchain_example.py
+    - nltk 相关报错：运行代码路径下的 fix_nltk.py 修复
+      - [fix_nltk.py](https://github.com/datawhalechina/all-in-rag/blob/main/code/C1/fix_nltk.py)
+    - **首次运行：脚本会自动下载 BAAI/bge-small-zh-v1.5 嵌入模型**
+    - 输出参数解析
+      - **content：LLM 生成的具体回答，是输出中最核心的部分**
+      - additional_kwargs：额外参数；本例 refusal 为 None，表示模型没有拒绝回答
+      - response_metadata：LLM 响应的元数据
+        - token_usage：本次调用消耗 token 数：completion_tokens、prompt_tokens、total_tokens
+        - model_name：使用的 LLM 模型，当前为 deepseek-chat
+        - finish_reason 为 stop 表示正常完成；另有 system_fingerprint、service_tier、logprobs
+      - id：本次运行的唯一标识符
+      - usage_metadata：与 token_usage 类似，提供输入和输出 token 统计
+  - 三、基于 LangChain 框架的 RAG 实现
+    - 思路：围绕数据准备、索引构建、检索优化、生成集成四步实现
+    - [本节完整代码](https://github.com/datawhalechina/all-in-rag/blob/main/code/C1/01_langchain_example.py)
+    - 3.1 初始化设置
+      - 导入 LangChain 各组件，load_dotenv() 加载环境变量
+      - 注释提示：可设置 HF_ENDPOINT=https://hf-mirror.com 镜像加速下载
+    - 3.2 数据准备
+      - 加载原始文档：TextLoader 加载 Markdown 文件（easy-rl-chapter1.md）作为知识源
+      - 文本分块（Chunking）：RecursiveCharacterTextSplitter 递归字符分割，用默认参数
+        - **默认分隔符按序尝试：“\n\n”（段落）→ “\n”（行）→ 空格 → 字符，尽量保持段落、句子、单词完整**
+        - keep_separator=True：分隔符本身保留在分割后的文本块中
+        - **默认参数：chunk_size=4000（块大小）、chunk_overlap=200（块重叠），重叠减少上下文丢失**
+    - 3.3 索引构建
+      - 初始化中文嵌入模型：HuggingFaceEmbeddings 加载 BAAI/bge-small-zh-v1.5，配置 CPU 运行
+      - **启用嵌入归一化：encode_kwargs 设 normalize_embeddings: True**
+      - **构建向量存储：InMemoryVectorStore 配合 add_documents，在内存中构建向量索引**
+    - 3.4 查询与检索
+      - 定义用户查询：“文中举了哪些例子？”
+      - similarity_search(question, k=3)：在索引中查找最相关的 3 个文本块
+      - 准备上下文：各文本块 page_content 用双换行符 “\n\n” 连接成 docs_content
+        - 用 “\n\n” 而非 “\n”：语义上更清晰区分独立文本片段，帮助 LLM 将每个块视为独立上下文来源
+    - 3.5 生成集成
+      - 构建提示词模板：ChatPromptTemplate.from_template 创建结构化模板
+        - **模板要求：回答完全基于上下文；信息不足时直接告知无法回答**
+      - 配置 LLM：初始化 ChatOpenAI，模型 glm-4.7-flash-free
+      - **生成参数：temperature=0.7、max_tokens=2048**
+      - api_key 从环境变量加载；base_url 为 https://aihubmix.com/v1
+      - 调用 invoke 生成答案：question 与 docs_content 格式化进模板后调用并打印
+    - 过渡：LangChain 强大但“太吃操作” → 引出封装更多、更好上手的 LlamaIndex
+  - 四、低代码（基于LlamaIndex）
+    - **特点：提供更多封装好的 API 接口，降低上手门槛**
+    - Settings.llm：OpenAILike 接入 glm-4.7-flash-free，is_chat_model=True
+    - api_key 取自环境变量；api_base 为 https://aihubmix.com/v1
+    - Settings.embed_model：HuggingFaceEmbedding 加载 BAAI/bge-small-zh-v1.5
+    - SimpleDirectoryReader 按 input_files 加载 Markdown 文档
+    - **VectorStoreIndex.from_documents 建索引 → as_query_engine → query 直接问答**
+    - query_engine.get_prompts()：可查看默认提示词
+  - 练习（可利用大模型辅助完成）
+    - 过滤 LangChain 输出携带的各种参数，得到 content 里的具体回答
+    - 修改 RecursiveCharacterTextSplitter 的 chunk_size 和 chunk_overlap，观察输出变化
+    - 给 LlamaIndex 代码添加代码注释
+- 附：Python虚拟环境部署方案补充
+  - 背景：项目涉及包过多，依赖问题自始至终是 Python 老大难，工程生态割裂
+  - **uv：提供统一的虚拟环境管理入口，吸收 Rust 先进的包管理经验，减少 Python 工程折腾时间**
+  - 1.1 uv 环境管理
+    - 1.1.1 Windows 系统
+      - 用 powershell 执行 astral.sh 官方脚本安装 uv
+      - 安装后按提示添加环境变量：每人安装路径不同，按提示复制粘贴命令
+      - 验证：输入 uv 命令出现提示信息即安装成功
+    - 1.1.2 Linux / MacOS 系统
+      - 用 curl 安装；curl 不可用时改用 wget 安装
+      - 验证：输入 uv 命令出现提示信息即安装成功
+  - 1.2 创建并激活虚拟环境
+    - 1.2.1 创建虚拟环境
+      - 命令：uv venv rag --python 3.12.7（环境名为 rag，Python 版本 3.12.7）
+    - 1.2.2 激活虚拟环境
+      - Windows：rag\Scripts\activate
+      - Linux / MacOS：source rag/bin/activate
+- 核心重点速览（全章总结）
+  - **1. RAG 本质：生成前检索外部知识库，把参数化知识与非参数化知识结合，让 LLM 学会“开卷考试”**
+  - **2. 演进三阶段：Naive RAG → Advanced RAG → Modular RAG（积木式可编排）**
+  - **3. 选型顺序：提示词工程 → RAG → 微调；优先改动最小、成本最低，改“如何做”才用微调**
+  - **4. RAG 解决 LLM 四大局限：静态知识、幻觉、领域专业性不足、数据隐私风险**
+  - **5. 关键优势：答案可溯源；索引热拔插免重训；避免高频微调省成本；检索生成解耦易扩展**
+  - **6. 上手工具链：LangChain/LlamaIndex 集成；Milvus/FAISS 等按规模选；RAGAS/TruLens 评估**
+  - **7. MVP 四步：数据准备与清洗 → 索引构建（关联元数据）→ 混合检索+重排序 → Prompt 防幻觉生成**
+  - **8. 评估看检索相关性与生成质量（语义准确性、词汇匹配度）；挑战：检索依赖、多跳推理**
+  - **9. “RAG 已死”是伪命题：核心是内外知识结合，RAG 如 Transformer 般持续进化**
+  - **10. API 准备：AIHubmix 聚合平台（免费模型够学）与 DeepSeek；密钥只完整显示一次，及时保存**
+  - **11. 环境：Codespaces/Cloud Studio 云端 IDE 或本地 Miniconda，建 python=3.12.7 虚拟环境**
+  - **12. LangChain 四步：加载 → 分块 → 内存向量库 → 检索 Top-3 → 模板生成；LlamaIndex 门槛更低**

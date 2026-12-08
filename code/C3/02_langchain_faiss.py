@@ -5,13 +5,17 @@ from langchain_core.documents import Document
 # 1. 示例文本和嵌入模型
 texts = [
     "张三是法外狂徒",
+    "FAISS是一个用于高效相似性搜索和密集向量聚类的库。12312",
     "FAISS是一个用于高效相似性搜索和密集向量聚类的库。",
+    "FAISS是一个用于高效相似性搜索和密集向量聚类的库。111",
     "LangChain是一个用于开发由语言模型驱动的应用程序的框架。"
 ]
 docs = [Document(page_content=t) for t in texts]
 embeddings = HuggingFaceEmbeddings(model_name="BAAI/bge-small-zh-v1.5")
 
 # 2. 创建向量存储并保存到本地
+# 从输入的 Document 对象列表中提取出纯文本内容 (page_content) 和元数据 (metadata)。
+# 底层调用from_texts，进行批量向量化：文本转向量。
 vectorstore = FAISS.from_documents(docs, embeddings)
 
 local_faiss_path = "./faiss_index_store"

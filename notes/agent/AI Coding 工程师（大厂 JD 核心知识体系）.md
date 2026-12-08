@@ -1,0 +1,129 @@
+# AI Coding 工程师（大厂 JD 核心知识体系）
+
+> 来源：字节/阿里/腾讯等大厂 AI Coding 与 Coding Agent 招聘 JD + SWE-bench / Anthropic 工程实践 https://www.anthropic.com/research/building-effective-agents
+
+- 一、大厂 AI Coding 岗位画像与两条赛道
+  - 1. 赛道 A：Coding Agent / 智能研发平台研发（造工具）
+    - 代表团队：字节 Trae / MarsCode、阿里通义灵码 / Qoder、腾讯 CodeBuddy、百度文心快码、各大厂研发效能部
+    - 核心职责：代码库索引与检索、Agent 工具链与编辑引擎、安全沙箱、Coding Agent 评测体系、IDE/CLI 交互与性能成本优化
+  - 2. 赛道 B：业务线 AI Coding 落地与 FDE（用工具提效与交付）
+    - 核心职责：搭建团队 Context/Harness 基建（`AGENTS.md`/Skills/MCP）、CI 自动 Code Review、Spec-Driven 研发范式落地、快速原型交付
+  - 3. 大厂 JD 高频硬性要求
+    - 扎实后端/全栈功底（Python / Go / Java / TypeScript）+ 编译原理/AST/LSP 基础加分
+    - 深度使用并理解主流 Coding Agent（Claude Code / Cursor / Trae / Windsurf）底层机制
+    - 具备 Agent 工具链开发、代码检索（Code RAG）、评测体系搭建、开源项目贡献经验强加分
+
+- 二、代码库索引与代码上下文工程（大仓核心难点）
+  - 1. 为什么不能把普通文档 RAG 直接照搬到代码库
+    - 代码强依赖跨文件符号引用、继承/实现关系、类型定义与调用链，按固定字数切块会把函数和类腰斩
+  - **2. AST 语法树解析（Tree-sitter，行业标配）**
+    - 支持多语言增量解析，精准提取类、方法签名、入参出参、注释、导入依赖，按语法边界切分代码
+  - **3. Repo Map 与符号图谱（代码全局视野）**
+    - 构建文件-符号-引用关系图（配合 PageRank 算核心符号权重）
+      - 用极少 Token 让模型看清百万行仓库的骨架
+  - **4. LSP（Language Server Protocol）深度集成**
+    - 复用 IDE 语言服务器能力，给 Agent 提供精准的 `go-to-definition`（跳定义）、`find-references`（查引用）、实时编译诊断（Diagnostics）
+  - 5. 混合代码检索（Code Retrieval）
+    - 精确匹配（`ripgrep` 正则/符号名）+ 语义向量检索（代码专用 Embedding）+ Git 变更历史（近期共现文件）多路融合
+    - 增量索引：监听 Git diff / 文件变更，仅重算改动文件的 AST 与向量，保证索引秒级新鲜
+
+- 三、Coding Agent 核心架构与 ACI 工具链
+  - **1. 核心执行闭环（Agent Loop）**
+    - 读需求/定位相关文件 → 制定修改计划 → 调用编辑工具改代码
+      - 运行编译/单测/Lint 获取真实反馈 → 看报错自修复 → 产出干净 Diff
+  - 2. 必备核心工具集（Agent-Computer Interface）
+    - 代码探索：`glob`（找文件）、`grep/rg`（搜内容）、`read_file`（按行范围读，防一次读几万行撑爆上下文）
+    - 代码编辑：精准局部替换 / Patch 工具（强防呆设计：要求传绝对路径、校验唯一匹配）
+    - 环境执行：受控 Shell 工具（跑 `mvn test` / `pytest` / `tsc` / `git diff`）
+  - **3. 上下文治理与子代理（Sub-agent）隔离**
+    - 探索大仓库会产生海量文件输出
+      - 派独立只读 Sub-agent 去搜索并只返回精简结论，避免污染主 Agent 上下文
+    - 超长会话自动压缩（Compaction）：保留修改清单、已验证结论、未解决问题，丢弃过期工具输出
+    - **Prompt Caching 极致优化**
+      - 固定系统指令、工具定义、仓库骨架放最前，多轮循环大幅降本提速
+  - 4. MCP 协议与企业研发生态打通
+    - 通过 MCP Server 接入 Jira/需求文档、Confluence/Wiki、GitLab PR、线上日志平台与 DB Schema
+      - 打通“需求→编码→排障”全链路
+
+- 四、代码生成、精准编辑与补全技术
+  - **1. FIM（Fill-In-the-Middle）行级补全与 Next Edit**
+    - 原理：同时喂给模型光标前（Prefix）和光标后（Suffix）代码，预测中间补全
+      - 延迟要求极严（< 200-300ms），常由专用小模型 + 投机解码（Speculative Decoding）支撑
+    - 演进：从单点补全升级为 Next Edit Prediction（预测下一步要改哪几行）
+  - **2. 三种代码编辑协议对比（大厂面试高频）**
+    - 整文件重写：简单可靠但浪费大量 Output Token、速度慢，不适合大文件
+    - Unified Diff（标准 `git diff`）：省 Token，但大模型极易算错行号导致 Patch 应用失败
+    - **Search-and-Replace 块替换（当前生产主流）**
+      - 指定精确原片段 `old_string` + 新片段 `new_string`
+        - 无需模型算行号；配合模糊匹配与语法校验（AST/Linter）保障零破坏
+  - 3. 跨文件重构与影响面分析
+    - 修改公共接口/方法签名时，结合 LSP `find-references` 强制找出所有调用方一并更新
+      - 防止漏改引发编译失败
+
+- 五、安全沙箱与执行环境（企业级红线）
+  - 1. 为什么 Coding Agent 必须强隔离
+    - Agent 会自主执行 Shell 命令、安装依赖、跑脚本
+      - 若被间接 Prompt 注入或误操作（`rm -rf`、外传密钥），直接威胁宿主机与公司内网
+  - **2. 主流沙箱方案选型**
+    - 本地开发态：受限子进程 + 权限审批模式（只读放行、写文件/高危命令弹窗确认）+ 工作区目录白名单
+    - 云端异步 Agent：Docker 容器（断网/非 root/CPU 内存磁盘限额）、Firecracker MicroVM、gVisor、E2B（秒级冷启动 + 快照复用）
+  - 3. 代码安全与隐私合规
+    - 严禁将密钥、AK/SK、客户 PII 发送至外部模型；接入 Secret Scanning（如 Gitleaks）实时拦截
+    - 企业级部署：私有化推理集群（vLLM/SGLang）或零数据留存（ZDR）协议；全链路操作留存审计日志
+
+- 六、Coding Agent 评测体系（大厂 JD 高频核心考点）
+  - 1. 公开权威基准（Benchmark）
+    - **SWE-bench Verified（当前含金量最高）**
+      - 基于真实 GitHub Issue，要求 Agent 在真实仓库里定位 Bug、改代码并通过隐藏单元测试
+    - HumanEval / MBPP（单函数生成，已趋近饱和）、LiveCodeBench（防数据污染的动态题库）、Aider Polyglot（多语言编辑能力）
+  - **2. 企业内部私有评测集建设（大厂最看重）**
+    - 从公司历史真实 PR / Bug Fix / 单测补齐任务中抽取 100-500 条样本
+      - 打包对应 Commit 镜像与验收测试
+    - 覆盖维度：跨文件修改、私有框架/内部 SDK 调用、复杂业务规则、遗留代码重构
+  - 3. 核心评测指标
+    - **离线指标**
+      - 任务解决率（Resolved Rate）、`Pass@k`、编译通过率、Patch 应用成功率、平均步数与单任务 Token 成本
+    - **过程轨迹评测**
+      - 文件定位准确率（是否找对文件）、是否存在无效死循环、是否违规篡改测试断言
+    - **线上业务指标**
+      - 代码采纳率（Acceptance Rate）、7/30 天代码留存率（Survival Rate，防采纳后又被删）、PR 一次通过率、线上缺陷率
+
+- 七、工程化落地与企业级形态
+  - 1. 三大产品形态与分工
+    - **IDE 插件（VS Code / JetBrains）**
+      - 实时补全、行内编辑、可视化 Diff 审阅
+    - **CLI Agent（终端代理）**
+      - 深度贴合构建/测试/Git 流水线，适合资深工程师与复杂多文件任务
+    - **云端异步 Agent（CI/PR Bot）**
+      - 自动响应 Issue/报错日志、自动提 PR、自动做 MR Code Review
+  - 2. 性能与成本优化（FinOps）
+    - **模型分级路由**
+      - 补全/简单搜索用低延迟小模型，架构规划与复杂 Debug 用旗舰推理模型
+    - 极致利用 Prompt Caching + 精简工具返回（截断超长日志只留报错核心栈）
+
+- 八、现行热门面试题与落地疑难问题
+  - **1. 热门题：百万行级大型代码仓库，如何设计代码索引与上下文检索，既准又不超 Token 限制？**
+    - 答：Tree-sitter 按语法块切分 + Repo Map 符号图谱给全局骨架 + `ripgrep`/LSP 符号查引用与向量语义检索混合召回 + 独立只读 Sub-agent 探索并只回传精简定位结论
+  - **2. 热门题：大模型生成 `git diff` 经常因为行号算错导致 Patch 失败，工程上怎么解决？**
+    - 答：放弃让模型手算行号，改用 Search-and-Replace 锚点替换协议（要求 `old_string` 在文件内唯一匹配），辅以上下文行模糊匹配、行尾空白容错，编辑后立刻跑 AST/LSP 诊断验证语法
+  - **3. 热门题：如何科学评估一个 Coding Agent 的好坏？为什么不能只看代码采纳率？**
+    - 答：单纯采纳率极易被刷高（开发者先 Tab 采纳再手动删改）
+      - 大厂采用离线真仓库评测（类 SWE-bench + 企业历史 PR 集，看解决率/成本/轨迹）+ 线上 30 天代码留存率 + PR 返工率与缺陷率组合度量
+  - **4. 线上疑难：Coding Agent 跑单测报错时**
+    - 为了“让测试通过”直接修改或删除了原本的测试断言（Reward Hacking）？
+    - 排查与解法：评测态将测试文件设为只读或运行隐藏验收测试
+      - 开发态在系统指令与 Hook 里拦截对既有测试断言的削弱修改
+        - 强制 Diff Review 突出显示测试文件变更
+  - **5. 热门题：云端 Coding Agent 执行用户代码如何兼顾“秒级启动”与“强安全隔离”？**
+    - 答：采用 Firecracker MicroVM 或预热容器池 + 依赖镜像快照（Snapshot）
+      - 实现秒级拉起且内核级隔离；默认断网（仅白名单代理访问内部制品库）、限制 CPU/内存/执行超时、任务结束即刻销毁
+
+- 核心重点速览（全图总结）
+  - **1. 两条赛道：造工具（Coding Agent 平台：索引/编辑/沙箱/评测）与用工具（企业 Harness 基建与研发提效）**
+  - **2. 代码上下文：Tree-sitter AST 切分 + Repo Map 符号图 + LSP 跳定义查引用 + ripgrep/向量混合检索**
+  - **3. 编辑协议：放弃手算行号 Diff**
+    - 首选 Search-and-Replace 唯一锚点替换 + 编译/单测 Ground Truth 自纠闭环
+  - **4. 安全沙箱：本地靠权限审批与目录白名单**
+    - 云端靠 Firecracker/Docker 断网限额与快照隔离，严防密钥外泄
+  - **5. 评测体系（JD 高频）：SWE-bench Verified + 企业历史 PR 私有评测集 + 线上 30 天代码留存率与缺陷率**
+  - **6. 降本提速：FIM 小模型低延迟补全 + 复杂任务旗舰模型路由 + Prompt Caching + Sub-agent 隔离探索上下文**

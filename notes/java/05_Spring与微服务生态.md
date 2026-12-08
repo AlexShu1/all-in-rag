@@ -1,0 +1,99 @@
+# Spring 与微服务生态（大厂 JD 知识体系）
+
+> 来源：大厂 Java 后端研发 JD + Spring Framework / Spring Boot / Spring Cloud / Dubbo 源码与实践 https://spring.io/projects
+
+- 一、Spring IoC 容器与 Bean 生命周期（源码必考）
+  - 1. IoC 与 DI 核心概念
+    - IoC（控制反转）：对象创建与依赖装配交由 Spring 容器管理，解耦业务代码
+    - 依赖注入方式：构造器注入（Spring 官方强推，防循环依赖与 NPE、便于单测）、字段注入（`@Autowired` 仅推荐测试用）、Setter 注入
+  - **2. Bean 完整生命周期（核心主线）**
+    - 实例化（反射调构造器）→ 属性填充（依赖注入）
+      - `Aware` 接口回调（`BeanNameAware`/`ApplicationContextAware`）
+    - `BeanPostProcessor.postProcessBeforeInitialization`
+      - 初始化（`@PostConstruct` / `InitializingBean` / `init-method`）
+    - `BeanPostProcessor.postProcessAfterInitialization`（AOP 动态代理在此生成）
+      - 使用中 → 销毁（`@PreDestroy` / `DisposableBean`）
+  - **3. 三级缓存解决循环依赖（面试最高频）**
+    - 一级缓存 `singletonObjects`（完整成品 Bean）
+    - 二级缓存 `earlySingletonObjects`（半成品早期对象，已实例化未初始化）
+    - 三级缓存 `singletonFactories`（存 `ObjectFactory` Lambda，用于按需提前生成 AOP 代理）
+    - **为什么必须三级而非二级**
+      - 只有发生循环依赖且该 Bean 需要 AOP 时，三级缓存才会提前生成代理对象
+        - 无循环依赖时仍保持在初始化后才代理，符合设计原则
+    - 无法解决的场景：构造器注入循环依赖（加 `@Lazy` 延迟注入）、`prototype` 多例 Bean
+
+- 二、Spring AOP 与声明式事务（线上高发坑区）
+  - 1. AOP 底层原理
+    - 静态织入（AspectJ）vs 运行期动态代理（Spring AOP）：有接口可用 JDK 动态代理
+      - 无接口用 CGLIB（Spring Boot 2.x+ 默认 CGLIB）
+    - 拦截器链：责任链模式（`MethodInterceptor`）依次执行 `@Around` / `@Before` / `@After`
+  - **2. Spring 声明式事务（`@Transactional`）核心**
+    - 7 种传播行为（高频记 3 个）：`REQUIRED`（默认，有则加入无则新建）、`REQUIRES_NEW`（挂起外层新开独立事务，如写操作日志）、`NESTED`（Savepoint 嵌套回滚）
+    - **事务失效 8 大经典场景（必背）**
+      - 方法非 `public`（如 `private`/`protected`）
+      - 同类内部方法自调用（`this.methodB()` 绕过了代理对象；解法：拆 Service 或注入自身代理）
+      - 异常被 `try-catch` 吞掉未重新抛出
+      - 抛出受检异常（`Exception`）
+        - 默认只回滚 `RuntimeException` 和 `Error`（必须显式配 `rollbackFor = Exception.class`）
+      - 数据库引擎不支持事务（如 MyISAM）或 Bean 未被 Spring 管理
+      - 多线程异步调用（事务上下文绑定在 `ThreadLocal`，新线程拿不到）
+      - 事务传播行为误配为 `NOT_SUPPORTED` / `NEVER`
+
+- 三、Spring Boot 自动装配与核心机制
+  - **1. 自动装配原理（`@SpringBootApplication`）**
+    - 组合了 `@SpringBootConfiguration` + `@ComponentScan` + `@EnableAutoConfiguration`
+    - `@EnableAutoConfiguration` 通过 `@Import(AutoConfigurationImportSelector.class)` 加载 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`（Boot 2.7 前为 `spring.factories`）
+    - 按 `@ConditionalOnClass` / `@ConditionalOnMissingBean` / `@ConditionalOnProperty` 条件按需注入 Bean
+  - 2. 自定义 Starter 落地步骤
+    - 创建 `autoconfigure` 模块（写 `XxxProperties` + `XxxAutoConfiguration` + 注册 imports 文件）+ `starter` 空壳聚合依赖
+  - 3. Spring MVC 请求处理流程
+    - `DispatcherServlet` → `HandlerMapping` 找路由 → `HandlerAdapter` 执行拦截器与 Controller
+      - 参数解析与校验 → `HttpMessageConverter` 序列化 JSON 返回
+
+- 四、微服务核心组件与治理（大厂标配）
+  - 1. 注册中心与配置中心（Nacos / ZooKeeper / Apollo）
+    - **Nacos**
+      - 同时支持服务发现与动态配置；临时实例走 AP（Distro 协议，心跳保活）
+        - 永久实例走 CP（Raft 协议）
+    - 客户端缓存服务列表：即使注册中心短暂宕机，服务间仍可依靠本地缓存正常调用
+  - 2. RPC 与远程调用（Dubbo / OpenFeign / gRPC）
+    - Dubbo 3（大厂主力）：长连接 Netty + Triple（基于 HTTP/2）+ 高效序列化（Hessian2/Protobuf）+ 丰富集群容错（Failover/Failfast/Failsafe）
+    - OpenFeign：基于 HTTP REST，声明式接口，易与异构语言（Python/Go）互通
+    - 负载均衡：加权随机、轮询、最少活跃调用、一致性哈希（有状态缓存亲和）
+  - 3. API 网关（Spring Cloud Gateway / APISIX / Higress）
+    - 统一入口：路由转发、JWT/SSO 统一鉴权、限流、灰度染色、跨域与日志审计
+  - **4. 限流、熔断与降级（Sentinel / Resilience4j）**
+    - 限流算法：固定窗口、滑动窗口、漏桶（平滑输出）、令牌桶（允许突发流量）
+    - 熔断器三态：Closed（正常）→ 异常比例/慢调用比例超阈值
+      - Open（直接走降级）→ 休眠窗结束 → Half-Open（放行探测请求）
+    - 线程/信号量隔离：防止单个慢下游耗尽 Tomcat/Dubbo 线程池拖垮全局
+  - 5. 分布式事务（Seata 与最终一致性）
+    - Seata AT 模式（二阶段自动生成逆向 SQL 回滚，适合短事务）、TCC 模式（Try-Confirm-Cancel，高并发资金场景，需防空回滚/悬挂/幂等）
+    - 大厂最常用：本地消息表 / RocketMQ 事务消息实现最终一致性（性能远高于强一致 2PC）
+
+- 五、现行热门面试题与线上疑难问题
+  - **1. 线上疑难：加了 `@Transactional`，异常也抛出来了，但数据库居然没有回滚？**
+    - 排查清单：① 是否同类内部 `this.` 调用绕过代理
+      - ② 是否抛了受检异常而未配 `rollbackFor = Exception.class`
+        - ③ 是否在 `@Async` 新线程里执行；④ 是否方法为 `private`
+  - **2. 线上疑难：微服务发版滚动重启期间，线上偶发大量 502 / `Connection refused` 报错？**
+    - 排查：K8s 杀 Pod 与 Nacos 注销/客户端本地缓存刷新存在时间差（未做优雅上下线）
+      - 解法：开启 Spring Boot `server.shutdown=graceful` + Pod `preStop` 钩子先调 Nacos 下线接口并 `sleep 15s` 等待流量排空再停进程
+  - **3. 线上疑难：Spring `@Transactional` 里调用了外部 HTTP/RPC 接口**
+    - 高并发下整个服务数据库连接池被打爆？
+    - 排查：事务开始即占用数据库连接，外部接口慢 3 秒导致连接被长期占着不释放
+      - 迅速耗尽 HikariCP 连接池；解法：严禁在数据库事务内做 RPC/HTTP/MQ 耗时调用
+        - 改用 `TransactionTemplate` 编程式事务精准缩小事务边界
+  - **4. 热门题：Spring Bean 是线程安全的吗？Singleton 里注入多例 Bean 怎么保证每次都是新的？**
+    - 答：默认 Singleton Bean 不是线程安全的（若含成员变量且被并发修改会串数据，所以 Service/Controller 必须设计为无状态）；单例注入多例需用 `ObjectProvider<T>` 或 `@Lookup` 方法注入
+  - **5. 热门题：Spring Boot 3 / Spring 6 有哪些重要升级？**
+    - 答：最低要求 JDK 17、全面迁移 `jakarta.*` 命名空间、原生支持 JDK 21 虚拟线程（`spring.threads.virtual.enabled=true`）、AOT 与 GraalVM Native Image、内置 Micrometer Observation 统一可观测性
+
+- 核心重点速览（全图总结）
+  - **1. Bean 生命周期与循环依赖：三级缓存靠 ObjectFactory 按需提前生成 AOP 代理**
+    - 构造器注入循环依赖需 @Lazy
+  - **2. 事务防坑铁律：必配 rollbackFor = Exception.class、严禁同类自调用、严禁事务内调 RPC（用 TransactionTemplate 缩边界）**
+  - **3. Boot 自动装配：@EnableAutoConfiguration 加载 imports 文件 + @Conditional 系列条件注解按需生效**
+  - **4. 微服务治理核心：Nacos 注册发现 + Dubbo/Feign 远程调用 + Sentinel 限流熔断降级 + 优雅上下线防发版报错**
+  - **5. 分布式事务选型：高并发业务首选本地消息表或 MQ 事务消息（最终一致性）**
+    - 核心资金用 TCC 并防悬挂/空回滚

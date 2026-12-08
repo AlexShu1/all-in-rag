@@ -115,7 +115,7 @@ BERT 的成功很大程度上归功于 **自监督学习** 策略，它允许模
 
 ### 4.1 从 MTEB 排行榜开始
 
-[**MTEB (Massive Text Embedding Benchmark)**](https://huggingface.co/spaces/mteb/leaderboard) 是一个由 Hugging Face 维护的、全面的文本嵌入模型评测基准。它涵盖了分类、聚类、检索、排序等多种任务，并提供了公开的排行榜，为评估和选择嵌入模型提供了重要的参考依据。
+[**MTEB (Massive Text Embedding Benchmark)**](https://hf-mirror.com/spaces/mteb/leaderboard) 是一个由 Hugging Face 维护的、全面的文本嵌入模型评测基准。它涵盖了分类、聚类、检索、排序等多种任务，并提供了公开的排行榜，为评估和选择嵌入模型提供了重要的参考依据。
 
 ![MTEB 排行榜](./images/3_1_2.webp)
 

@@ -1,0 +1,149 @@
+# Java 核心与并发编程（大厂 JD 知识体系）
+
+> 来源：大厂 Java 后端研发 JD + JLS / JUC 源码与阿里巴巴 Java 开发手册 https://docs.oracle.com/en/java/javase/21/
+
+- 一、Java 基础与集合框架源码
+  - 1. 面向对象与语言机制
+    - String / StringBuilder / StringBuffer
+      - String 不可变性（JDK 8 `final char[]`，JDK 9+ `final byte[]` + `coder` 省内存）
+      - 字符串常量池（堆中）与 `intern()` 行为差异
+    - equals 与 hashCode 契约
+      - `equals` 相等则 `hashCode` 必相等；反之不一定（哈希冲突）
+      - 重写 `equals` 必须同时重写 `hashCode`，否则 HashMap/HashSet 查找失效
+    - 泛型与类型擦除
+      - 编译期擦除为 `Object` 或上界，通过桥方法保证多态
+      - PECS 原则：Producer Extends（`? extends T` 只读），Consumer Super（`? super T` 只写）
+    - 反射与动态代理
+      - JDK 动态代理（基于接口，`InvocationHandler` + `Proxy`）
+      - CGLIB / ByteBuddy（基于继承生成子类，无法代理 `final` 类和方法）
+  - 2. 核心集合底层原理（高频必考）
+    - ArrayList vs LinkedList
+      - ArrayList：动态数组，默认首次添加扩容至 10
+        - 每次 1.5 倍扩容（`old + (old >> 1)`），随机访问 O(1)
+      - LinkedList：双向链表，不支持随机访问，头尾插删 O(1)，缓存局部性差，生产极少用
+      - 阿里规范：foreach 中禁止 `remove/add`，用 `Iterator` 或 `removeIf`
+    - **HashMap（JDK 8 核心源码）**
+      - 数据结构：数组 + 链表 + 红黑树
+      - 树化阈值：链表长度 >= 8 且数组容量 >= 64 才转红黑树（否则先扩容）；节点 <= 6 退化为链表
+      - 哈希扰动：`(h = key.hashCode()) ^ (h >>> 16)`，高位参与运算减少冲突
+      - 容量恒为 2 的幂次：定位桶用 `(n - 1) & hash` 替代取模
+        - 扩容时元素要么在原位要么在 `原位 + oldCap`
+      - 负载因子 0.75：空间与时间（泊松分布下链表长度达 8 概率极低）的折中
+      - JDK 7 头插法并发扩容会导致环形链表死循环；JDK 8 改尾插法但仍非线程安全（会数据覆盖）
+    - **ConcurrentHashMap（并发安全集合）**
+      - JDK 7：Segment 分段锁（继承 ReentrantLock），默认 16 段
+      - **JDK 8：放弃 Segment，采用 `Node[]` + CAS + `synchronized` 锁单个桶头节点**
+      - 扩容机制：支持多线程协同扩容（`ForwardingNode` 标记迁移中）
+        - `size()` 采用 `baseCount + CounterCell[]` 分段计数
+      - 避坑：`get()` 无锁靠 `volatile`
+        - 复合操作（先 `get` 再 `put`）不原子，必须用 `computeIfAbsent`
+    - CopyOnWriteArrayList
+      - 写时复制新数组再替换引用，读完全无锁；适合读多写少（如监听器/白名单），不适合写多或大集合
+
+- 二、JMM（Java 内存模型）与并发基石
+  - 1. 并发三大特性
+    - **原子性**
+      - 操作不可分割（`synchronized`、`Lock`、`Atomic*` CAS）
+    - **可见性**
+      - 一线程修改共享变量后其他线程立即可见（`volatile`、`synchronized`、`final`）
+    - **有序性**
+      - 禁止指令重排序（`volatile` 内存屏障、`synchronized`、Happens-Before）
+  - 2. JMM 主内存与工作内存
+    - 所有共享变量存主内存，每条线程有私有工作内存（对应 CPU 寄存器/L1/L2 缓存抽象）
+    - 8 种内存交互操作（lock/unlock/read/load/use/assign/store/write）
+  - **3. volatile 底层原理**
+    - 两大作用：保证可见性 + 禁止指令重排（不保证复合操作如 `i++` 的原子性）
+    - 底层实现：写操作后插入 `StoreLoad` 等内存屏障
+      - 汇编层对应 `lock` 前缀指令（触发 MESI 缓存一致性协议）
+    - 经典用法：状态标志位、DCL 双重检查单例（防止半初始化对象逸出）
+  - 4. Happens-Before 规则
+    - 程序次序、管程锁定、volatile 变量、线程启动/终止、传递性规则
+
+- 三、锁机制与 AQS 源码剖析
+  - **1. synchronized 与锁升级（偏向→轻量→重量）**
+    - 底层依赖对象头 Mark Word 与管程 Monitor（`monitorenter` / `monitorexit`）
+    - 锁升级过程（不可逆，JDK 15 起默认废弃偏向锁）
+      - 无锁 → 偏向锁（记录线程 ID，无竞争零开销）→ 轻量级锁（栈帧 Lock Record + CAS 自旋）
+        - 重量级锁（竞争激烈升级为操作系统互斥量 Mutex，挂起线程）
+    - 锁优化：锁消除（逃逸分析）、锁粗化、自适应自旋
+  - **2. CAS 与 Atomic 原子类**
+    - 原理：`Compare And Swap`（CPU `cmpxchg` 原子指令），无锁乐观并发
+    - 三大问题：ABA 问题（`AtomicStampedReference` 加版本号解决）、自旋空耗 CPU、只能保单变量原子性
+    - 高并发计数首选 `LongAdder`：热点分散到 `Cell[]` 数组，比 `AtomicLong` 吞吐高数倍
+  - **3. AQS（AbstractQueuedSynchronizer，JUC 核心基石）**
+    - 核心三要素：`volatile int state`（同步状态）+ CLH 双向等待队列 + CAS 抢锁与 `LockSupport.park/unpark`
+    - 独占模式（`ReentrantLock`）vs 共享模式（`Semaphore`、`CountDownLatch`、`ReadWriteLock`）
+    - 公平锁（先查队列有无前驱）vs 非公平锁（直接 CAS 插队，吞吐更高但可能饥饿）
+  - 4. ReentrantLock / ReadWriteLock / StampedLock
+    - `ReentrantLock`：可重入、可中断（`lockInterruptibly`）、可超时（`tryLock`）、多条件队列（`Condition`）
+    - `ReentrantReadWriteLock`：读读共享、读写/写写互斥；支持锁降级（写锁→读锁），不支持锁升级
+    - `StampedLock`：JDK 8 引入乐观读（无锁读 + 校验戳），读多写少性能更强（不可重入）
+
+- 四、线程池与异步编排（线上核心）
+  - **1. ThreadPoolExecutor 7 大核心参数与执行流程**
+    - 7 参数：`corePoolSize`、`maximumPoolSize`、`keepAliveTime`、`unit`、`workQueue`、`threadFactory`、`handler`
+    - **执行顺序（面试必考）**
+      - 核心线程未满 → 建核心线程；满了 → 入阻塞队列
+        - 队列满了 → 建非核心线程至 max；仍满 → 触发拒绝策略
+    - 4 种拒绝策略：`AbortPolicy`（默认抛异常）、`CallerRunsPolicy`（调用线程执行，起背压作用）、`DiscardPolicy`、`DiscardOldestPolicy`
+  - 2. 阿里规范红线与生产实践
+    - **禁止用 `Executors` 创建线程池**
+      - `FixedThreadPool` / `SingleThreadExecutor` 用无界 `LinkedBlockingQueue`，任务积压导致 OOM
+      - `CachedThreadPool` 最大线程数为 `Integer.MAX_VALUE`，暴涨导致创建大量线程 OOM
+    - 线程数经验公式
+      - CPU 密集型：`N_cpu + 1`；IO 密集型：`2 * N_cpu` 或 `N_cpu * (1 + WT/ST)`，最终以压测为准
+    - **动态线程池**
+      - 结合 Nacos/Apollo 动态调整核心/最大线程数与队列容量，接入监控告警（DynamicTp）
+    - **线程池隔离**
+      - 核心业务与非核心/慢下游隔离不同线程池，防止慢接口拖垮全局
+  - **3. CompletableFuture 异步编排**
+    - 组合编排：`supplyAsync`、`thenApply`/`thenCompose`、`allOf`、`anyOf`、`exceptionally`/`handle`
+    - **生产大坑**
+      - 必须传自定义业务线程池（别用默认 `ForkJoinPool.commonPool()`）
+        - 父子任务禁止共用同一有界线程池（易死锁）
+  - 4. ThreadLocal 与内存泄漏
+    - 原理：每个 `Thread` 持有一个 `ThreadLocalMap`
+      - Entry 的 Key 是 `ThreadLocal` 的弱引用，Value 是强引用
+    - **泄漏根因**
+      - 线程池复用线程，Key 被 GC 回收后变成 `null`，但 Value 仍被强引用无法回收
+    - **铁律**
+      - `try-finally` 中必须显式调用 `threadLocal.remove()`
+        - 跨线程传上下文用阿里 `TransmittableThreadLocal（TTL）`
+
+- 五、JDK 17 / 21 现代并发特性（大厂新热点）
+  - **1. Virtual Threads（JDK 21 虚拟线程）**
+    - 原理：JVM 调度的轻量级用户态线程（M:N 映射到少量载体平台线程）
+      - 遇 IO 阻塞自动挂载/卸载（`mount/unmount`）
+    - 适用场景：高并发 IO 密集型微服务（用同步写法拿到响应式高吞吐）
+    - **避坑（Pinning 钉住问题）**
+      - JDK 21 中在 `synchronized` 块内执行阻塞 IO 会钉住载体线程（改用 `ReentrantLock`，JDK 24 已修复）；虚拟线程禁止池化，直接按任务创建
+  - 2. 现代语法与性能红利
+    - `record`（不可变 DTO）、`sealed class`、模式匹配 `switch`、文本块
+
+- 六、现行热门面试题与线上疑难问题
+  - **1. 热门题：HashMap 为什么线程不安全？ConcurrentHashMap 1.8 如何保证安全与高并发？**
+    - 答：HashMap 并发 `put` 会导致数据覆盖、扩容丢失节点（1.7 头插还会死循环）
+      - CHM 1.8 用 `volatile` 读 + 空桶 CAS + 非空桶 `synchronized` 锁头节点 + 多线程协同扩容 + `CounterCell` 分段计数
+  - **2. 热门题：synchronized 和 ReentrantLock 的区别？线上怎么选？**
+    - 答：底层（JVM 关键字 vs JUC AQS）、功能（后者支持可中断、超时、公平锁、多 Condition）
+      - 简单同步首选 `synchronized`（JVM 持续优化且自动释放）
+        - 需要超时/公平/多条件选 `ReentrantLock`
+  - **3. 线上疑难：线程池任务偶发“无声无息丢失”，日志里没有任何报错？**
+    - 排查：`submit()` 会把异常吞进 `Future`，不调 `future.get()` 永远看不到
+      - 解法：任务内部 `try-catch` 打日志，或用 `execute()` + 自定义 `UncaughtExceptionHandler`
+  - **4. 线上疑难：父子任务共用同一个线程池导致服务彻底卡死（线程池死锁）？**
+    - 排查：父任务占满全部核心线程并在 `future.get()` 阻塞等子任务
+      - 子任务全在队列里拿不到线程；解法：父子任务严格拆分不同线程池
+  - **5. 线上疑难：使用 ThreadLocal 传递用户信息，高并发下出现“A 用户看到 B 用户数据”？**
+    - 排查：线程池复用线程，上一次请求结束后未 `remove()` 残留旧值
+      - 解法：拦截器/Filter 的 `finally` 块强制 `remove()`，异步切换用 TTL
+
+- 核心重点速览（全图总结）
+  - **1. HashMap 1.8：数组+链表+红黑树（>=8且容量>=64），2的幂次容量，并发必用 ConcurrentHashMap**
+  - **2. JMM 三特性：原子/可见/有序；volatile 保可见与防重排（DCL 必备），不保复合操作原子性**
+  - **3. 锁机制：synchronized 锁升级（无锁→轻量→重量）；AQS = volatile state + CLH 队列 + CAS**
+  - **4. 线程池红线：禁用 Executors，显式配 ThreadPoolExecutor 7 参数，核心/慢接口做线程池隔离**
+  - **5. ThreadLocal 铁律：Entry Key 弱引用 Value 强引用**
+    - 线程池下必须在 finally 里 remove() 防泄漏与串号
+  - **6. 异步编排：CompletableFuture 必传自定义线程池，父子任务绝不共用同一有界池防死锁**
+  - **7. JDK 21 虚拟线程：IO 密集高并发利器，禁止池化，注意 synchronized 内阻塞 IO 的 Pinning 坑**

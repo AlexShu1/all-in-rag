@@ -1,0 +1,133 @@
+# MySQL 底层原理与性能优化（大厂 JD 知识体系）
+
+> 来源：大厂 Java 后端研发 JD + 《MySQL 技术内幕：InnoDB 存储引擎》与线上调优实战 https://dev.mysql.com/doc/refman/8.0/en/
+
+- 一、MySQL 架构与三大日志（核心原理）
+  - 1. Server 层与存储引擎层
+    - Server 层：连接器（连接池/鉴权）、分析器（词法语法）、优化器（选索引/执行计划）、执行器
+    - InnoDB 存储引擎：支持事务、行级锁、MVCC、外键、崩溃恢复（大厂唯一生产主力）
+    - Buffer Pool（缓冲池）：按 16KB 页缓存数据与索引
+      - 采用改进 LRU（分 Young/Old 区防全表扫描污染）
+  - **2. 三大日志与两阶段提交（2PC，面试必考）**
+    - **redo log（重做日志，InnoDB 物理日志）**
+      - 保证事务持久性（D）与 Crash-Safe；采用 WAL（先写日志再刷盘）把随机 IO 变顺序 IO
+      - 循环写（固定大小）；关键参数 `innodb_flush_log_at_trx_commit=1`（双 1 配置保不丢数据）
+    - **binlog（归档日志，Server 层逻辑日志）**
+      - 用于主从复制与按时间点恢复（PITR）；追加写；格式必选 `ROW`（记录行级变更，防主从不一致）
+      - 关键参数 `sync_binlog=1`
+    - **undo log（回滚日志，InnoDB 逻辑日志）**
+      - 两大作用：事务回滚保原子性（A）+ 构建多版本链支撑 MVCC 快照读
+    - **两阶段提交（2PC）**
+      - redo log prepare → 写 binlog 刷盘 → redo log commit；保证主从数据与崩溃恢复后完全一致
+
+- 二、B+树索引底层与优化（重中之重）
+  - 1. 为什么 MySQL 索引选 B+树（而非 B 树 / Hash / 红黑树）
+    - B+树非叶子节点只存索引键不存数据，单页（16KB）扇出极高
+      - 3 层 B+树即可存两千万级数据，仅需 3 次磁盘 IO
+    - 叶子节点双向链表串联，极适合范围查询（`BETWEEN` / `>` / `ORDER BY`）
+    - Hash 索引不支持范围查和排序；红黑树太深磁盘 IO 次数过多
+  - **2. 聚簇索引 vs 二级索引与回表**
+    - 聚簇索引（主键索引）：叶子节点直接存整行数据（每表仅一个；强烈建议自增/趋势递增整型主键，防页分裂）
+    - 二级索引（辅助索引）：叶子节点存索引列 + 主键值
+      - 查询非索引列时需拿主键回聚簇索引再查一次，即回表
+  - 3. 核心索引优化技巧
+    - **覆盖索引（Covering Index）**
+      - 查询列全在联合索引里，无需回表（`EXPLAIN` 的 `Extra` 见 `Using index`）
+    - **最左前缀原则**
+      - 联合索引 `(a, b, c)` 支持 `a`、`a,b`、`a,b,c`
+        - 遇到范围查询（`>`/`<`）后右侧列索引失效（`>=` / `<=` / `BETWEEN` 仍可用）
+    - **索引下推（ICP，Index Condition Pushdown）**
+      - 在存储引擎层先用联合索引中的其他条件过滤，大幅减少回表次数（`Using index condition`）
+  - 4. 索引失效 7 大经典场景（避坑清单）
+    - 索引列参与函数或运算（如 `WHERE DATE(create_time) = ...`、`id + 1 = 10`）
+    - `LIKE '%abc'` 前导模糊匹配
+    - 隐式类型转换（如 varchar 字段传数字 `WHERE phone = 13800138000`）
+    - 违反最左前缀原则、`OR` 连接含非索引列
+    - 区分度极低（如性别）或回表成本过高时，优化器主动放弃索引走全表扫描
+
+- 三、事务、隔离级别与 MVCC 机制
+  - 1. ACID 与四种隔离级别
+    - 并发问题：脏读（读未提交）、不可重复读（同事务两次读值不同）、幻读（同事务两次读行数不同）
+    - 4 隔离级别：RU → RC（读已提交，互联网大厂常用，锁少）
+      - RR（可重复读，MySQL 默认） → Serializable
+  - **2. MVCC（多版本并发控制，读写不阻塞核心）**
+    - 底层三件套：隐藏列（`DB_TRX_ID` 事务 ID + `DB_ROLL_PTR` 回滚指针）+ `undo log` 版本链 + `ReadView`（一致性视图）
+    - ReadView 可见性规则：比较版本 `trx_id` 与 `min_trx_id`、`max_trx_id`、`m_ids`（活跃事务列表）决定该版本是否可见
+    - **RC 与 RR 的本质区别**
+      - RC 每次 `SELECT` 都重新生成 ReadView；RR 仅在事务第一次快照读时生成并复用同一个 ReadView
+  - 3. 快照读 vs 当前读与幻读
+    - 快照读（普通 `SELECT`）：走 MVCC，RR 下基本解决幻读
+    - 当前读（`SELECT ... FOR UPDATE`、`UPDATE`、`DELETE`）：读最新已提交数据并加锁
+      - RR 下靠 Next-Key Lock（间隙锁）防幻读
+
+- 四、锁机制与死锁排查（大厂高频难点）
+  - 1. 锁粒度与常见行锁
+    - 全局锁（`FTWRL` 备份）、表锁（MDL 元数据锁：DDL 易被长事务阻塞）、行锁（InnoDB 加在索引上，无索引会退化为全表锁）
+    - **Record Lock（记录锁）**
+      - 锁单条索引记录
+    - **Gap Lock（间隙锁，仅 RR 下存在）**
+      - 锁开区间 `(a, b)` 防止插入，间隙锁之间相互兼容
+    - **Next-Key Lock（临键锁）**
+      - Record + Gap 左开右闭 `(a, b]`，RR 默认行锁单位
+  - 2. 死锁产生与排查
+    - 典型诱因：两事务以相反顺序更新多行
+      - RR 下两事务同时持 Gap Lock 再互相执行 `INSERT`（插入意向锁冲突）
+    - 排查命令：`SHOW ENGINE INNODB STATUS\G` 看 `LATEST DETECTED DEADLOCK` 日志
+    - **规避手段**
+      - 按固定顺序访问表和行、缩短事务长度（严禁在事务内做 RPC/HTTP 调用）、合理改用 RC 隔离级别减少 Gap Lock
+
+- 五、SQL 调优与慢查询治理（可落地）
+  - **1. `EXPLAIN` 执行计划必看 5 列**
+    - `type`（从优到差）：`const` > `eq_ref` > `ref` > `range` > `index` > `ALL`（生产至少达 `range`/`ref`）
+    - `key`（实际命中索引）与 `key_len`（判断联合索引命中了几列）
+    - `rows`（预估扫描行数）
+    - `Extra`：好信号 `Using index`
+      - 危险信号 `Using filesort`（外部排序）、`Using temporary`（临时表）
+  - 2. 阿里规范与经典调优方案
+    - 禁止 `SELECT *`，按需取列以争取覆盖索引并减少网络/内存开销
+    - **深分页优化（`LIMIT 1000000, 20` 极慢）**
+      - 方案 1（最佳）：游标分页（记录上一页最大 `id`，查 `WHERE id > last_id LIMIT 20`）
+      - 方案 2（延迟关联）：先子查询用覆盖索引查出 20 个主键 `id`，再 `JOIN` 原表取详情
+    - `COUNT(*)` 优化：InnoDB 需扫索引计数（`COUNT(*)` ≈ `COUNT(1)` > `COUNT(列)`）
+      - 大表精确计数用 Redis/汇总表，模糊总数用 `EXPLAIN`
+
+- 六、高可用架构与分库分表
+  - 1. 主从复制与读写分离
+    - 流程：主库写 binlog → 从库 IO 线程拉取写 relay log → 从库 SQL 线程重放
+    - **主从延迟治理**
+      - 强制读主（写后立刻读走主库）、升级并行复制（MTS）、大事务拆分、半同步复制
+  - 2. 分库分表（ShardingSphere）
+    - 什么时候才分：单表超 1000 万~2000 万行或磁盘超 10GB 且索引优化/冷热归档已到极限（能不拆就不拆）
+    - 分片键选择：高频查询维度（如 `user_id`、`order_id`）
+      - 防数据倾斜；解决跨分片查询靠基因法或同步 ES 异构索引
+
+- 七、现行热门面试题与线上疑难问题
+  - **1. 热门题：为什么大厂（阿里/美团等）很多业务把 MySQL 隔离级别从默认 RR 改成 RC？**
+    - 答：① RC 下没有 Gap Lock 和 Next-Key Lock，大幅降低高并发写入时的死锁概率
+      - ② RC 下 `UPDATE` 扫描到的不满足条件的行会立刻释放锁
+        - 并发度更高；③ 配合 `binlog_format=ROW` 已完全解决主从一致性问题
+  - **2. 线上疑难：执行一条 `ALTER TABLE` 加字段，结果整个表所有读写全被卡死（服务雪崩）？**
+    - 排查：DDL 需要获取 MDL 写锁，若此时有一个未提交的长事务正持有 MDL 读锁，DDL 会阻塞
+      - 且后续所有新进来的 `SELECT` 都会排在 MDL 写锁后面全部卡死
+        - 解法：变更前查 `information_schema.innodb_trx` 杀长事务
+          - 用 `gh-ost` / `pt-online-schema-change` 在线无锁变更
+  - **3. 线上疑难：明明建了联合索引，线上 SQL 却突然走全表扫描导致 DB CPU 100%？**
+    - 排查：数据分布剧变导致优化器统计信息失真选错索引
+      - 或隐式类型转换/字符集 `utf8mb4` 排序规则不一致导致索引失效
+        - 解法：`ANALYZE TABLE` 刷新统计信息，紧急时用 `FORCE INDEX` 止血，根治需统一字符集/修正 SQL
+  - **4. 线上疑难：高并发下 `INSERT ... ON DUPLICATE KEY UPDATE` 频繁报 Deadlock？**
+    - 排查：RR 下冲突时会对唯一索引加 Next-Key Lock，多并发极易形成锁环
+      - 解法：改 RC 隔离级别，或业务层改为“先查/分布式锁/唯一约束捕获异常再更新”
+  - **5. 热门题：一条 `UPDATE` 语句在 MySQL 里的完整执行流程是什么？**
+    - 答：连接器 → 分析/优化器 → 执行器调 InnoDB 查行进 Buffer Pool → 写 undo log → 更新内存页
+      - 写 redo log（prepare）→ 写 binlog 刷盘 → redo log 改 commit → 后台异步刷脏页
+
+- 核心重点速览（全图总结）
+  - **1. 三大日志：redo log 保持久（WAL）**
+    - undo log 保原子与 MVCC，binlog 保主从与恢复，2PC 保一致
+  - **2. B+树索引：3 层撑两千万行；善用覆盖索引、最左前缀与 ICP 下推**
+    - 严防函数/隐式转换/前导模糊致失效
+  - **3. MVCC 核心：隐藏列 + undo log 版本链 + ReadView；RC 每次读生成，RR 首次读生成并复用**
+  - **4. 锁与死锁：行锁加在索引上；RR 靠 Next-Key Lock 防幻读但易死锁，大厂常切 RC 提并发**
+  - **5. 慢 SQL 调优：EXPLAIN 看 type/key/rows/Extra；深分页用游标或延迟关联；严禁事务内调 RPC**
+  - **6. 线上避坑：DDL 防长事务卡 MDL 锁；主从延迟写后强制读主；单表超千万先归档再考虑分库分表**

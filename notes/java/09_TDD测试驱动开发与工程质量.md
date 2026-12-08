@@ -1,0 +1,119 @@
+# TDD 测试驱动开发与工程质量（大厂 JD 知识体系）
+
+> 来源：大厂 Java 研发/工程效能 JD + Kent Beck《测试驱动开发》与现代 Java 测试体系 https://junit.org/junit5/docs/current/user-guide/
+
+- 一、TDD 核心理念与标准循环
+  - **1. Red → Green → Refactor（红-绿-重构，必背循环）**
+    - **Red（红灯）**
+      - 先写一个刚好会失败的最小单元测试，明确接口契约与预期行为
+    - **Green（绿灯）**
+      - 写刚好能让测试通过的最简实现代码，不过度设计
+    - **Refactor（重构）**
+      - 在绿灯安全网保护下消除重复、优化命名与结构，确保所有测试依然全绿
+  - 2. TDD 的真实工程价值（不是为了写更多测试）
+    - **以测促设计（Test-Driven Design）**
+      - 写不出单测的代码往往耦合太重、职责不清；TDD 倒逼出高内聚、低耦合、易注入的接口
+    - 活文档：测试用例即最精准、永不过时的业务规格说明
+    - 重构底气：大改核心交易/计费/风控逻辑时秒级回归，敢动祖传代码
+  - 3. 适用边界（务实落地）
+    - **极适合**
+      - 核心算法、定价/计费/清结算规则、状态机、DDD 领域层、公共 SDK/工具类
+    - 不强求纯 TDD：UI 布局、探索性原型（PoC）、纯透传无逻辑的 CRUD（补集成测试即可）
+
+- 二、现代测试金字塔与分层策略
+  - **1. 测试金字塔（从底到顶：越往下越快、越稳、越多）**
+    - **单元测试（Unit Test，占比 ~70%）**
+      - 毫秒级、零外部依赖（不启 Spring/DB/Redis），专注验证纯业务逻辑与边界分支
+    - **集成测试（Integration Test，占比 ~20%）**
+      - 验证 DAO/SQL、Redis、MQ、外部 HTTP 协议序列化等真实组件协作
+    - **契约测试 / E2E 端到端测试（占比 ~10%）**
+      - 覆盖核心黄金主链路（下单→支付），数量克制防脆弱与维护贵
+  - 2. 测试替身（Test Doubles）精准区分（面试高频）
+    - **Dummy**
+      - 仅占位填参数，不被使用
+    - **Stub（桩）**
+      - 写死预设返回值，用于控制被测代码的输入分支
+    - **Mock（模拟对象）**
+      - 不仅预设返回，还验证交互行为（如 `verify(mqSender, times(1)).send(...)`）
+    - **Fake（伪造实现）**
+      - 轻量级真实工作实现（如内存版 `InMemoryOrderRepository`），比过度 Mock 更稳健
+    - **Spy**
+      - 包装真实对象，默认走真实逻辑，仅对个别方法打桩
+
+- 三、Java 现代测试技术栈（大厂标配，可落地）
+  - **1. JUnit 5（Jupiter）核心能力**
+    - 生命周期：`@BeforeEach` / `@AfterEach` / `@BeforeAll`
+    - 结构化组织：`@DisplayName`（中文业务描述）+ `@Nested`（按场景分组）
+    - **参数化测试（`@ParameterizedTest`）**
+      - 配合 `@ValueSource` / `@CsvSource` / `@MethodSource` 一份代码测遍所有边界值
+  - **2. Mockito + AssertJ（单测黄金搭档）**
+    - Mockito：`@ExtendWith(MockitoExtension.class)`、`@Mock`、`@InjectMocks`、`when(...).thenReturn(...)`、`verify(...)`、`ArgumentCaptor` 捕获入参断言
+    - AssertJ：流式可读断言（`assertThat(order.getStatus()).isEqualTo(PAID)`、`assertThatThrownBy(...)` 测异常）
+  - **3. 集成测试神器：Testcontainers（大厂新标配）**
+    - 原理：测试启动时自动拉起真实 Docker 容器（MySQL、Redis、Kafka），测完自动销毁
+    - **为什么淘汰 H2 内存库**
+      - H2 与真实 MySQL 在语法、索引、事务锁、JSON 函数上差异巨大，导致“单测全绿、上线报错”
+  - 4. 切片测试与契约测试
+    - Spring Boot 切片：`@WebMvcTest`（只测 Controller）、`@MybatisTest` / `@DataJpaTest`（只测持久层），避免每次拉起全量容器
+    - 外部 HTTP Mock：WireMock（模拟第三方支付超时、500、限流等异常场景）
+    - 架构守护测试：ArchUnit（用单测强制校验分层依赖，如“禁止 Controller 直接调 Mapper”、“Domain 层零 Spring 依赖”）
+
+- 四、写出高质量测试的工程规范（FIRST 原则）
+  - **1. FIRST 原则（面试常考）**
+    - **Fast（快速）**
+      - 单测毫秒级跑完，开发改完代码愿意随时跑
+    - **Independent（独立）**
+      - 用例间无执行顺序依赖，不共享可变静态状态
+    - **Repeatable（可重复）**
+      - 任何机器、任何时间跑结果一致（严禁依赖 `LocalDateTime.now()` 或随机数，必须注入 `Clock`）
+    - **Self-Validating（自验证）**
+      - 全靠断言判红绿，严禁靠肉眼看 `System.out.println`
+    - **Timely（及时）**
+      - 与业务代码同步编写，绝不上线后再“补单测”
+  - 2. 用例结构规范：Given-When-Then（AAA 模式）
+    - Given（准备数据与桩）→ When（执行被测方法）
+      - Then（断言结果与状态），每个测试只验证一个行为
+  - **3. 可测性设计（怎么让代码天生好测）**
+    - 坚持构造器注入（禁用字段 `@Autowired` 方便直接 `new` 传 Mock）
+    - 隔离非确定性依赖：时间用 `java.time.Clock` 注入、ID 生成器抽象为接口
+    - 静态工具方法仅用于无状态纯函数，含外部 IO 绝不写 `static`
+
+- 五、CI 质量门禁与遗留代码改造
+  - 1. 覆盖率与质量门禁
+    - JaCoCo 统计行覆盖率与分支覆盖率
+      - 接入 SonarQube + CI 流水线（卡增量代码覆盖率如 >= 80%，不盲目追求存量 100%）
+    - 变异测试（PITest）：自动往代码里注入 Bug（如把 `>` 改成 `>=`）
+      - 检验单测是否真的有效而非“只跑过不写断言”
+  - 2. 遗留“祖传代码”如何安全引入测试
+    - 策略：先写特征测试（Characterization Test）锁死现有行为 → 找接缝（Seam）抽离外部依赖
+      - 小步重构补单测（童子军军规：每次修改让代码比来时更干净）
+
+- 六、现行热门面试题与落地疑难问题
+  - **1. 热门题：单元测试覆盖率高达 90%，为什么线上还是频繁出 Bug？**
+    - 答：① 只测了主干快乐路径（Happy Path），漏了空集合/null/边界值/并发异常
+      - ② 写了“僵尸测试”（只调方法不写有效断言，或 Mock 掉了所有核心逻辑等于只测了 Mockito）
+        - ③ 缺少集成测试，SQL 语法/事务传播/Redis 序列化/第三方超时没测到
+  - **2. 落地疑难：过度 Mock 导致每次重构代码，单测大面积报红（脆弱测试）？**
+    - 排查：测试绑定了“内部实现细节”（如 `verify` 内部私有步骤调用次数）
+      - 而不是“可观测的业务行为与结果”；解法：测行为不测实现
+        - 核心领域层少用 Mock、多用真实值对象和内存 Fake 仓储
+  - **3. 落地疑难：业务代码里到处是 `LocalDateTime.now()`、`UUID.randomUUID()`**
+    - 导致跨天/月底测试偶发失败（Flaky Test）？
+    - 解法：引入 `java.time.Clock` Bean（生产注入 `Clock.systemDefaultZone()`，测试注入 `Clock.fixed(...)` 固定时间）；把随机/ID 生成抽象为可替换策略接口
+  - **4. 热门题：TDD 和 DDD 是怎么配合落地的？**
+    - 答：DDD 把核心业务规则沉淀到无框架依赖的纯净 Domain 层
+      - 让 TDD 可以毫秒级零 Mock 驱动出优雅的聚合根与值对象
+        - 同时 TDD 的测试先行反过来验证了领域接口是否贴合统一语言
+  - **5. 落地疑难：团队觉得写 TDD 太慢、排期紧没时间写，怎么推动？**
+    - 答：不搞一刀切——① 只要求核心复杂逻辑（计费/状态机/风控）必须 TDD
+      - ② CI 只卡增量单测覆盖率；③ 用 Testcontainers + 公共测试数据构建器（ObjectMother/Builder）把写测试的样板成本降到最低
+
+- 核心重点速览（全图总结）
+  - **1. TDD 循环：Red（写失败测试）→ Green（最简实现）**
+    - Refactor（安全重构），核心价值是以测促设计
+  - **2. 测试金字塔：70% 毫秒级单测 + 20% Testcontainers 真实容器集成测试 + 10% 核心 E2E，淘汰 H2**
+  - **3. 黄金技术栈：JUnit 5（参数化）+ Mockito + AssertJ + Testcontainers + WireMock + ArchUnit**
+  - **4. 高质量规范：遵循 FIRST 原则与 Given-When-Then**
+    - 测业务行为不测内部实现，严禁依赖系统当前时间
+  - **5. 质量门禁：CI 卡增量分支覆盖率（JaCoCo + SonarQube）**
+    - 用变异测试（PITest）防无断言僵尸测试

@@ -1,0 +1,625 @@
+# Python 从基础语法到读懂工业代码（Java 工程师版）
+
+> 来源：Python 官方文档与各主流第三方库官方文档 https://docs.python.org/zh-cn/3/
+
+- 零、怎么用这张图
+  - 写给谁看
+    - 会基础语法，但读工业项目时看不懂写法、不知道函数来自哪个包
+    - 默认你有 Java 背景，全程用 Java 概念做对照
+  - 三种“看不懂”，分别去哪查
+    - 这段语法是什么意思 → 第五章（语言特性）、第六章（面向对象与类型）
+    - 这个函数是谁提供的 → 第四章（查来源）、第八章（标准库）、第九章（第三方库）
+    - 这个项目怎么跑起来 → 第二章（环境）、第十章（项目套路）、第十一章（读项目步骤）
+  - 先记住两句话
+    - **Java 的 jar 对应 Python 的“分发包”：pip 装下来的那个东西**
+    - **Java 的 import 只引入类型；Python 的 import 会执行整个模块的顶层代码**
+
+- 一、Java 与 Python 对照：先把地图对齐
+  - 1. 工具链对照
+    - JDK → Python 解释器（常用实现叫 CPython）
+    - Maven / Gradle → pip、poetry、uv
+    - pom.xml → pyproject.toml（老项目只有 requirements.txt 或 setup.py）
+    - 本地仓库 .m2 → site-packages 目录
+    - classpath → sys.path（模块搜索路径列表）
+    - 多个 JDK → 多个虚拟环境（venv 或 conda），一个项目一个
+    - 可执行 jar → 命令行入口（pyproject.toml 的 [project.scripts]）
+    - javap、反编译 → inspect.getsource()、help()
+    - mvn dependency:tree → pipdeptree
+    - mvn package → python -m build（产物是 .whl 文件，相当于 jar）
+  - 2. 两个“包”要分清（“不知道是哪个 jar”的根源）
+    - **分发包（distribution）：pip 安装的单位，有版本号，相当于 jar**
+    - 导入包（import package）：代码里 import 的那个名字
+    - 一个分发包可以提供多个导入包
+    - **多个分发包也可以共用一个导入包名**
+      - 这种叫“命名空间包”
+      - 例子：llama_index 这个名字由二十来个分发包共同提供
+    - 所以 import 名和安装名经常对不上，查法见第四章、第九章
+  - 3. 语言特性对照
+    - interface、抽象类 → 抽象基类（abc）或 Protocol
+    - **注解 @Xxx → 装饰器 @xxx**
+    - Lombok 的 @Data → @dataclass
+    - Jackson → pydantic 或标准库 json
+    - Bean Validation → pydantic 的字段约束
+    - **Stream 的 map / filter / collect → 推导式、生成器**
+    - **try-with-resources → with 语句**
+    - 方法重载 → 默认参数、*args、**kwargs
+    - Optional → 类型注解里的 X | None
+    - 静态工具类 → 模块级函数（Python 习惯直接写函数）
+    - **强类型、泛型 → 运行时不强制，靠类型注解加静态检查工具**
+    - Spring 的 IoC 容器 → 没有标准答案，多数是入口处创建对象再往下传
+    - Spring Boot 的分层约定 → 没有统一约定，每个项目看自己的 README
+
+- 二、环境与包管理：代码为什么跑不起来
+  - 1. 解释器与版本
+    - 同一台机器常有多个解释器：系统自带、conda 的、venv 的
+    - **先确认当前用的是哪一个：python --version 和 which python**
+    - 3.9 及更早版本已停止官方维护
+    - 项目支持哪些版本：看 pyproject.toml 里的 requires-python
+    - 语法随版本变化：match 语句、X | Y 写法要求 3.10+
+      - 报 SyntaxError 时先核对版本
+  - 2. 虚拟环境：一个项目一套包
+    - 为什么：两个项目依赖同一个包的不同版本，全局安装会打架
+    - venv（标准库自带）：python -m venv .venv
+    - conda：环境和非 Python 依赖一起管（all-in-rag 用的就是它）
+    - uv：建环境和装包都快；常用 uv venv、uv add、uv sync、uv run
+    - 激活：source .venv/bin/activate
+    - Windows 激活：.venv\Scripts\activate
+    - **判断是否激活成功：which python 应指向该环境目录**
+    - IDE 要把解释器选成这个环境，否则 IDE 报红线而命令行能跑
+  - 3. 装包的几种方式
+    - pip install 包名：最基础
+    - pip install -r requirements.txt：按清单安装
+    - **pip install -e .：以“可编辑”方式装当前项目，改代码立即生效**
+    - poetry install、uv sync：按 pyproject.toml 和锁文件安装
+    - **建议统一写 python -m pip，保证装进当前这个解释器**
+      - 裸写的 pip 可能指向另一个环境
+  - 4. 包装在哪里
+    - site-packages：第三方包的落脚点
+      - 查看路径：python -m site
+    - 标准库目录：随解释器一起安装，不用 pip 装
+    - 项目目录：项目自己的代码
+    - **查某个包装在哪：pip show 包名，看 Location 字段**
+  - 5. 依赖清单怎么读
+    - requirements.txt：一行一个“包名==版本号”
+    - **pyproject.toml：作用相当于 pom.xml**
+      - [project] 的 dependencies：运行依赖
+      - [project.optional-dependencies]：可选依赖（如 dev、docs）
+      - [project.scripts]：命令行入口
+    - poetry.lock、uv.lock：锁定全部间接依赖的精确版本
+    - environment.yml：conda 环境的导出清单
+    - 看的顺序：pyproject.toml → requirements.txt → README
+  - 6. 装了包却 import 不到：排查顺序
+    - **第 1 步：which python 和 pip show 的 Location 是否同一个环境**
+    - 第 2 步：安装名和 import 名是否不一致（见第九章第 13 节）
+    - 第 3 步：用 python -c "import sys; print(sys.path)" 看搜索路径
+    - 第 4 步：项目用 src 布局却没执行 pip install -e .
+
+- 三、导入系统：代码从哪里来
+  - 1. 三个基本概念
+    - 模块（module）：一个 .py 文件
+    - 包（package）：一个目录，里面有 __init__.py
+    - **import a.b.c 的意思就是去找 a/b/c.py 或 a/b/c/ 目录**
+  - 2. 四种 import 写法
+    - import os：使用时写全，如 os.path.join
+    - import numpy as np：起别名；np、pd、plt 是社区约定
+    - from collections import OrderedDict：只引入这一个名字
+    - from pkg import *：把全部导出名引进当前文件
+      - **这是“看不懂函数哪来的”的头号原因；新代码不要写**
+  - 3. 相对导入
+    - from . import x：一个点表示当前包
+    - from ..pkg import y：两个点表示上一级包
+    - **相对导入只在“作为包的一部分被导入”时才有效**
+      - 直接运行包里的文件会报 attempted relative import
+      - 正确做法：在项目根目录用 python -m 包名.模块名 运行
+  - 4. __init__.py 在做什么
+    - 导入一个包时，它会先被执行
+    - 常见用途是“再导出”：把子模块里的名字提到包的顶层
+      - from langchain_core.tools import tool：真实定义在更深的文件里
+    - 所以 IDE 跳转有时先落在 __init__.py，需要再跳一次
+  - 5. import 时发生了什么
+    - **第一次导入会执行该模块的全部顶层代码，结果缓存在 sys.modules**
+    - **之后再 import 不会重复执行，天然是单例**
+    - 推论：模块顶层不要放连数据库、读大文件这类耗时操作
+    - if __name__ == "__main__"：直接运行本文件才为真，被导入时为假
+  - 6. sys.path：去哪些目录找
+    - **顺序：脚本所在目录 → PYTHONPATH 环境变量 → 标准库 → site-packages**
+    - **项目里自己建的 json.py、random.py 会遮住标准库**
+    - 当前目录没装包也能 import，是因为它排在搜索路径最前面
+  - 7. 命名空间包
+    - 没有 __init__.py 的目录也能当包用（PEP 420）
+    - 多个分发包各自往同一个包名下放子包
+      - 例：llama_index.llms.openai 来自分发包 llama-index-llms-openai
+    - 结果：一个顶层包名对应二十来个分发包，查归属时要看二级名字
+  - 8. 动态导入
+    - importlib.import_module("a.b.c")：运行时按字符串导入
+      - 常见于插件机制、按配置加载实现类
+    - getattr(模块, "名字")：按字符串取属性，相当于反射
+    - **入口点：在 pyproject.toml 的 [project.entry-points] 登记**
+      - pytest 插件就是这样被发现的（入口组名 pytest11）
+    - 看到按字符串找类的地方，去 pyproject.toml 或配置文件里找登记名
+
+- 四、查“这是谁的函数”：六个工具
+  - 1. IDE 跳转（最常用）
+    - PyCharm：光标放上去按 Cmd+B（Windows 是 Ctrl+B）跳到定义
+    - **看跳转后路径里的目录名：…/site-packages/包名/… 就是它所属的包**
+    - 快捷文档：Cmd+J（Windows 是 Ctrl+Q），显示签名和说明
+    - 跳到的是 .pyi 文件：这是类型存根，说明该库用 C 或 Rust 实现
+      - .pyi 里只有函数签名，用法要去官方文档看
+    - 项目视图的 External Libraries 能展开看 site-packages 的包结构
+  - 2. 问函数自己（适合排查 from x import * 带进来的名字）
+    - **函数.__module__：定义它的模块名**
+    - **模块.__file__：模块文件在磁盘上的位置**
+    - 类.__mro__：继承链；顺着它找某个方法定义在哪个父类
+    - inspect.getfile(类)：这个类定义在哪个文件
+  - 3. 在交互环境里直接问
+    - help(对象)：说明文档
+    - dir(对象)：全部属性和方法
+    - import inspect；inspect.signature(函数)：参数签名
+    - **inspect.getsource(函数)：直接打印源码**
+    - 启动交互环境：在终端输入 python 或 ipython
+  - 4. 用 pip 查安装信息
+    - pip list：当前环境装了哪些包
+    - **pip show 包名：版本、位置、依赖谁、被谁依赖**
+    - pipdeptree：树状展示依赖关系（需要先 pip install pipdeptree）
+  - 5. 用 import 名反查安装名
+    - **importlib.metadata.packages_distributions()**
+      - 返回“import 名 → 安装名列表”的字典，要求 Python 3.10+
+    - 实测（本机 all-in-rag 环境，Python 3.12.7）
+      - 查 cv2：得到 opencv-python 和 opencv-python-headless 两个
+      - 查 yaml：得到 PyYAML；查 dotenv：得到 python-dotenv
+      - 查 fitz：没有结果，说明这个方法只能查到已安装的包
+  - 6. 去网上查
+    - 优先看官方文档（readthedocs 或官方 GitHub）
+    - 文档版本要选成和你安装的一致（pip show 可查版本）
+    - 搜法：Python + import 名 + 功能关键词
+
+- 五、语言特性：工业代码里最常看不懂的写法
+  - 1. 函数是一等公民
+    - 函数可以当参数传、当返回值、赋给变量
+    - 看到函数名，先分清有没有括号
+      - **work 是把函数本身传过去，由对方决定何时调用**
+      - work() 是立刻执行，传过去的是返回值
+    - 常见例子：sorted(data, key=len)、pool.submit(work_fn)
+    - **lambda 参数: 表达式：只能写一行，相当于 Java 的 lambda**
+    - 读法：看到 callback，先找“它在哪被调用”，再回头看传进来的是什么
+  - 2. 闭包与嵌套函数
+    - 内部函数可以读外部函数的变量，并在外部函数返回后继续使用
+    - 工业用途：装饰器、回调里带上下文、返回一个“配置好的”函数
+    - **functools.partial(函数, 固定参数)：预先固定部分参数，得到新函数**
+    - 坑：循环里创建的闭包共享同一个循环变量，调用时取到的是最后的值
+      - 解法：用默认参数绑定，如 def f(i=i)
+  - 3. 装饰器
+    - **@f 等价于 f(原函数)：接收一个函数，返回一个新函数**
+    - 读法：从下往上、离 def 近的先套用
+      - @A 和 @B 叠加，等价于 f = A(B(f))
+    - 带参数的装饰器：@cache(maxsize=128) 等价于 cache(maxsize=128)(f)
+    - 内置与标准库里的常见装饰器
+      - **@property：把方法变成属性，调用时不用加括号**
+      - @staticmethod、@classmethod：静态方法、类方法（首参是 cls）
+      - @functools.lru_cache、@functools.cache：按参数缓存结果
+      - **@functools.wraps：写自定义装饰器时保留原函数的名字和文档**
+      - @contextlib.contextmanager：把含 yield 的函数变成 with 可用的对象
+      - @abstractmethod：抽象方法，子类必须实现
+    - 第三方库里的常见装饰器
+      - **@dataclass：自动生成 __init__、__repr__ 等方法**
+      - **@pytest.fixture：声明测试前置数据**
+      - @pytest.mark.parametrize：一组数据跑多次
+      - **@app.get("/路径")：FastAPI、Flask 里把函数注册成接口**
+      - @app.task：Celery 把函数注册成异步任务
+      - @tool（langchain_core.tools）：把函数声明成 Agent 的工具
+      - @chain（langchain_core.runnables）：把函数声明成可编排的节点
+      - @mcp.tool()（mcp.server.fastmcp）：把函数注册成 MCP 工具
+    - 工业套路：用装饰器做“注册表”
+      - 定义一个空字典，装饰器把被装饰的函数按名字存进去
+      - 之后按字符串名字取出来调用；命令分发、工具注册都这么做
+      - **一个函数没被任何地方直接调用，多半是被装饰器登记后间接调用**
+  - 4. 生成器与迭代器
+    - yield：执行到这里暂停并交出一个值，下次从暂停处继续
+    - **含 yield 的函数调用后并不执行，返回的是一个生成器对象**
+    - 用途：数据量大时逐条产出，不必全部放进内存
+    - 读法：for x in gen 时才真正执行函数体；next(gen) 手动取一个
+    - yield from 可迭代对象：把子生成器的值逐个转交出去
+    - 生成器表达式：(x * 2 for x in data)，用圆括号，惰性求值
+    - 坑：生成器只能遍历一次，第二次 for 得到空结果
+    - 对应 Java：Iterator 加上 Stream 的惰性求值
+  - 5. 推导式
+    - **列表推导式：[x * 2 for x in nums if x > 0]**
+    - **读法：先读中间的 for，再读后面的 if，最后读最前面的表达式**
+    - 对应 Java：stream().filter(...).map(...).collect(toList())
+    - 字典推导式：{k: v for k, v in pairs}
+    - 集合推导式：{x % 3 for x in nums}
+    - 原则：只写一层；出现两层 for 时改回普通循环
+  - 6. 参数的几种写法
+    - 位置参数、关键字参数：f(1, name="a")
+    - 默认参数：def f(n=10)，相当于 Java 的方法重载
+    - **坑：默认值写列表或字典时，所有调用共享同一个对象**
+      - 约定写法：def f(items=None)，函数体里判断 None 再新建
+    - *args：把多余的位置参数收成元组
+    - 星号参数 **kwargs：把多余的关键字参数收成字典
+    - **调用时的星号：f(*lst) 拆列表，f(**dic) 拆字典**
+    - 只允许关键字参数：def f(a, *, b)，b 必须写成 f(1, b=2)
+    - 只允许位置参数：def f(a, /, b)，a 不能写成关键字
+    - 海象运算符 :=：在表达式内部赋值
+      - 常见写法：while (chunk := f.read(1024)):
+    - 参数透传：函数把 **kwargs 原样再传给下一层
+      - 要去下一层看它支持哪些参数
+  - 7. with 语句（上下文管理器）
+    - **进入代码块时执行 __enter__，退出时不管是否出错都执行 __exit__**
+    - 对应 Java：try-with-resources
+    - 常见用法
+      - **with open(p) as f：自动关闭文件**
+      - with lock:：自动释放锁
+      - with torch.no_grad():：块内不计算梯度
+      - with pytest.raises(ValueError):：断言块内抛出指定异常
+    - 自己写：用 @contextlib.contextmanager 装饰一个含 yield 的函数
+      - yield 之前是进入逻辑，之后是退出逻辑
+    - contextlib.ExitStack()：管理数量不固定的多个资源
+  - 8. 解包与多返回值
+    - a, b = b, a：交换，不需要中间变量
+    - 函数 return a, b 返回的其实是一个元组，调用处按位置拆开
+    - a, *rest = data：第一个元素给 a，其余给 rest
+    - 合并与拼接：[*a, *b]、{**d1, **d2}（3.9+ 也可写 d1 | d2）
+  - 9. 字符串与编码
+    - **f-string：f"{name} 今年 {age} 岁"，大括号里可以写表达式**
+      - f"{x:.2f}" 保留两位小数；f"{v:,}" 千分位
+    - str 和 bytes 是两种类型，转换必须显式写编码
+      - 编码："文字".encode("utf-8")；解码：字节.decode("utf-8")
+    - **open() 默认用系统编码，Windows 上常是 GBK**
+      - 约定：读写文本文件一律显式写 encoding="utf-8"
+    - repr() 是给调试看的表示，str() 是给人看的文本
+    - r"..." 原始字符串：反斜杠不转义，写正则和 Windows 路径时用
+  - 10. 其他常见符号
+    - _：交互环境里上一次的结果，或表示“用不到”的变量
+    - __xx__（双下划线）：解释器约定的特殊名字，俗称 dunder
+    - 三引号：文档字符串，或多行文本
+    - x if 条件 else y：三元表达式
+    - 链式比较：0 < n < 10
+    - -> 后面是返回类型；参数名后的冒号后面是参数类型
+    - @ 在 numpy 里表示矩阵乘法
+
+- 六、面向对象与类型：没有接口怎么写大项目
+  - 1. 类的基本写法
+    - **__init__ 是构造方法；self 相当于 this，但要写在参数里**
+    - 实例属性：在 __init__ 里用 self.x = x 定义，不用提前声明
+    - **类属性：写在类体里，所有实例共享（相当于 static 字段）**
+    - 没有 private：名字前加下划线 _x 表示“内部使用”，只是约定
+    - __slots__：限制实例只能有哪些属性，省内存，ORM 里常见
+    - 不依赖对象状态的逻辑，Python 习惯写成模块级函数
+  - 2. 鸭子类型
+    - **不检查类型，只看对象有没有这个方法；有就能调**
+    - 参数没写类型时：看函数体里对参数调了哪些方法，那就是隐含接口
+    - EAFP 风格：先调用，出错再处理；而不是先判断类型
+      - 对应写法就是 try / except
+  - 3. 抽象基类与 Protocol
+    - abc.ABC 加 @abstractmethod：子类必须实现，否则不能实例化
+      - 相当于 Java 的抽象类
+    - **typing.Protocol：不用继承，方法对得上就算匹配**
+      - 主要给静态检查工具看，适合给回调和第三方类补接口
+    - **选型：要运行期强制就用 ABC；只做类型标注就用 Protocol**
+  - 4. 常见双下划线方法
+    - **__repr__：print 和日志里显示的内容，排查问题很有用**
+    - __eq__、__hash__：决定怎么比较、能否当字典的键，要一起重写
+    - __len__、__getitem__、__contains__：支持 len()、x[i]、in
+    - __iter__、__next__：支持 for 循环
+    - **__call__：实例可以像函数一样调用，写成 obj()**
+    - __enter__、__exit__：支持 with
+    - **__getattr__：访问不存在的属性时触发，ORM 用它做懒加载**
+    - 排查：找不到属性定义时，多半是它在运行期动态生成
+      - 试试 print(vars(对象)) 和 print(type(对象).__mro__)
+  - 5. 继承与组合
+    - super().__init__()：调用父类构造，必须显式写
+    - 多继承时按 __mro__ 列表的顺序查找方法
+    - Mixin：只提供一小块功能的小类，通过多继承拼进主类
+    - 工业界更常用组合：把另一个对象作为属性持有
+    - 元类（metaclass=xxx）：控制“类怎样被创建”，框架底层才用
+      - 读业务代码时可以先跳过
+  - 6. 数据类
+    - @dataclass：自动生成 __init__、__repr__、__eq__
+      - 相当于 Lombok 的 @Data，当前最常用的数据载体
+    - 常用参数：frozen=True 不可变；order=True 可比较
+    - 可变默认值要写 field(default_factory=list)
+    - **pydantic.BaseModel：构造时按注解校验类型**
+      - 相当于 Jackson 加 Bean Validation，用于接口入参和配置
+    - NamedTuple：只读的轻量结构；TypedDict：给字典加类型标注
+    - **选型：内部传值用 dataclass，来自外部的数据用 pydantic**
+  - 7. 类型注解
+    - **只是标注，解释器运行时不检查**
+      - pydantic 等库会自己校验
+    - 常见写法
+      - 基础：int、str、list[int]、dict[str, int]（3.9+）
+      - 可能为空：int | None（3.10+）；老代码写 Optional[int]
+      - 多种类型之一：int | str；老代码写 Union[int, str]
+      - 函数类型：Callable[[int, str], bool]
+      - 任意类型：Any；自定义泛型：TypeVar、Generic[T]
+    - **函数签名读法：def f(a: int, b: str = "x") -> bool**
+    - 字符串形式的注解（如 "MyClass"）：前向引用，引用稍后才定义的类
+    - 静态检查工具：mypy、pyright；PyCharm 自带类型检查
+  - 8. 模块级状态与全局
+    - 模块顶层的变量是全局单例，所有引用方共享
+    - global 关键字：在函数里修改模块级变量，尽量别用
+    - 工业替代：状态放进类实例，创建后显式传递
+
+- 七、异常、并发与异步
+  - 1. 异常处理
+    - 结构：try / except 异常类型 as e / else / finally
+      - else：没出错才执行；finally：无论如何都执行
+    - 对应 Java：没有受检异常，任何异常都可以不声明
+    - **约定：except 写具体类型；except Exception 只用在框架边界**
+    - raise：重新抛出；raise 新异常 from e：保留原因链
+    - 自定义异常：class MyError(Exception)
+    - contextlib.suppress(异常类型)：忽略指定异常
+    - 看报错的顺序
+      - **先看最后一行（异常类型和消息），再找你自己代码的那一段**
+  - 2. GIL 与并发
+    - GIL（全局解释器锁）：同一时刻只有一个线程在执行 Python 字节码
+    - **结论：CPU 密集用多进程，IO 密集用多线程或异步**
+    - concurrent.futures：统一的池化接口
+      - **ThreadPoolExecutor：线程池，适合 IO 密集**
+      - **ProcessPoolExecutor：进程池，适合 CPU 密集**
+      - 用法：with ThreadPoolExecutor() as pool: pool.map(fn, data)
+    - threading：Thread、Lock、local（相当于 ThreadLocal）
+    - multiprocessing：独立进程，参数必须可序列化
+    - 3.13 起提供实验性的免 GIL 版本，主流仍按有 GIL 设计
+  - 3. 异步
+    - **async def 定义协程函数；await 等待结果；asyncio.run(main()) 启动**
+    - **调用协程函数只得到协程对象，不写 await 就不会执行**
+    - async with、async for：with 和 for 的异步版本
+    - 并发执行：asyncio.gather(*任务)；asyncio.TaskGroup（3.11+）
+    - **事件循环一次只跑一个任务，同步阻塞调用会卡住所有任务**
+      - 事件循环里只用异步库：httpx、aiohttp
+      - 非要用同步库：用 asyncio.to_thread(函数) 丢进线程
+    - 同步和异步是两套生态，要成套选
+      - requests 对 httpx；SQLAlchemy 也分同步引擎和异步引擎
+
+- 八、标准库速查：不用安装就能用
+  - 1. 先分清三类名字
+    - **内置函数：不用 import，如 print、len、range、zip、open**
+    - **标准库模块：要 import，但不用安装，如 os、sys、re、json**
+    - 第三方库：必须先 pip 安装
+    - **判断方法：在 docs.python.org/3/library/ 能搜到的是标准库**
+  - 2. 按功能查标准库
+    - 文件与目录：pathlib、os.path、shutil、tempfile、glob
+    - 系统与进程：os、sys、subprocess、platform、getpass
+    - 文本处理：re、string、textwrap、difflib
+    - 数据格式：json、csv、tomllib（3.11+）、configparser、pickle
+    - 日期时间：datetime、time、zoneinfo、calendar
+    - 集合与函数式：collections、itertools、functools、operator
+    - 数值：math、random、statistics、decimal
+    - 摘要与编码：hashlib、hmac、secrets、base64、uuid
+    - 压缩打包：zipfile、tarfile、gzip
+    - 网络：urllib.request、http、socket、ssl
+    - 并发：threading、multiprocessing、asyncio、concurrent.futures
+    - 测试调试：unittest、pdb、traceback、timeit、cProfile
+    - 类型与自省：typing、dataclasses、enum、abc、inspect、importlib
+    - 日志与警告：logging、warnings
+  - 3. 最常用的十个，必须会
+    - **pathlib.Path：路径拼接 p / "a.txt"；读写 p.read_text(encoding="utf-8")**
+    - **json：json.dumps(对象) 转字符串；json.loads(字符串) 转回对象**
+      - 读写文件用 json.dump(对象, f) 和 json.load(f)
+    - **re：re.match、re.search、re.findall、re.sub；正则前加 r 前缀**
+    - logging
+      - logging.getLogger(__name__)：每个模块各拿一个 logger
+      - logging.basicConfig(level=logging.INFO)：最简单的初始化
+      - 占位符用 %s：logger.info("处理 %s 条", n)，不要用 f-string 拼接
+    - argparse：定义命令行参数；加一行 parse_args() 解析
+    - **collections：defaultdict（带默认值的字典）、Counter（计数）、deque**
+    - itertools：chain（拼接）、groupby（分组）、islice（切片）
+    - functools：partial、lru_cache、reduce、cached_property
+    - **datetime：now()、strftime、strptime、timedelta；时区用 zoneinfo**
+    - subprocess：run(cmd, check=True, capture_output=True, text=True)
+  - 4. 容易被忽略的好东西
+    - enum：class Color(enum.Enum)，相当于 Java 的枚举
+    - uuid：uuid.uuid4() 生成全局唯一 ID
+    - copy.deepcopy：深拷贝
+    - functools.singledispatch：按第一个参数的类型分派到不同实现
+    - contextlib：contextmanager、suppress、ExitStack、redirect_stdout
+    - pprint：打印大对象时自动格式化
+    - dataclasses：@dataclass
+
+- 九、第三方库速查：功能 → 库（相当于查 jar 坐标）
+  - 1. 怎么读这张表
+    - 括号里是 import 时写的名字；和安装名不一致时才标出来
+    - 同一种用途通常只选一个库，以项目已经用的为准
+    - 不确定装没装：pip show 安装名
+  - 2. Web 服务与接口
+    - **FastAPI（fastapi）：现代异步 API 框架，自动生成接口文档**
+    - Flask（flask）：轻量同步 Web 框架
+    - Django（django）：全功能框架，自带 ORM 和管理后台
+    - uvicorn：FastAPI 的运行服务器；gunicorn：同步框架的进程管理器
+    - **pydantic（pydantic）：数据校验与序列化，FastAPI 的入参校验靠它**
+  - 3. HTTP 调用与通信
+    - **requests（requests）：同步 HTTP 客户端，最常用**
+    - **httpx（httpx）：同步和异步都支持的 HTTP 客户端**
+    - aiohttp（aiohttp）：异步 HTTP 客户端和服务端
+    - websockets（websockets）：WebSocket
+    - grpcio（grpc）：gRPC；生成代码用 grpcio-tools
+  - 4. 数据库与缓存
+    - **SQLAlchemy（sqlalchemy）：ORM 和 SQL 工具包**
+    - SQLModel（sqlmodel）：SQLAlchemy 加 pydantic，FastAPI 项目常用
+    - alembic（alembic）：数据库结构迁移（相当于 Flyway）
+    - pymysql：MySQL 驱动；psycopg：PostgreSQL 驱动
+    - redis：Redis 客户端；pymongo：MongoDB 客户端
+    - elasticsearch：Elasticsearch 客户端
+    - 向量库客户端：pymilvus、qdrant-client（qdrant_client）、chromadb
+  - 5. 数据处理
+    - **numpy（import numpy as np）：多维数组和数值计算**
+    - **pandas（import pandas as pd）：表格数据的清洗与分析**
+    - polars（import polars as pl）：更快的表格数据处理库
+    - scipy（scipy）：科学计算、统计、优化
+    - openpyxl（openpyxl）：读写 Excel；CSV 用标准库 csv
+    - pyarrow（pyarrow）：列式存储格式 Parquet 的读写
+  - 6. 大模型与 Agent
+    - openai（openai）：OpenAI 官方 SDK；国内模型多提供兼容接口
+    - zhipuai（zhipuai）：智谱 GLM 官方 SDK
+    - anthropic（anthropic）：Claude 官方 SDK
+    - **langchain（langchain、langchain_core）：大模型应用编排**
+    - langgraph（langgraph）：状态机式的 Agent 编排
+    - llama-index（llama_index）：以检索增强生成为主的框架
+    - **mcp（mcp）：MCP 官方 SDK，FastMCP 在 mcp.server.fastmcp**
+    - transformers（transformers）：Hugging Face 的模型加载
+    - sentence-transformers（sentence_transformers）：文本向量
+    - tiktoken（tiktoken）：OpenAI 模型的 Token 计数
+  - 7. 文档解析与生成
+    - pymupdf（fitz）：PDF 读取与渲染
+    - pdfplumber（pdfplumber）：PDF 文本和表格抽取
+    - unstructured（unstructured）：多种文档格式的统一解析
+    - python-docx（docx）：Word；python-pptx（pptx）：PowerPoint
+    - Pillow（PIL）：图片读写与缩放
+    - pytesseract（pytesseract）：OCR 文字识别，需另装 Tesseract
+  - 8. 网页抓取
+    - beautifulsoup4（bs4）：HTML 解析
+    - lxml（lxml）：高性能的 XML 和 HTML 解析
+    - scrapy（scrapy）：成套的爬虫框架
+    - playwright（playwright）：浏览器自动化，能抓动态页面
+    - selenium（selenium）：浏览器自动化的老牌方案
+  - 9. 配置与命令行
+    - **python-dotenv（dotenv）：读取 .env 文件**
+    - pydantic-settings（pydantic_settings）：带类型校验的配置
+    - click（click）：命令行框架；typer（typer）：用类型注解写命令行
+    - rich（rich）：终端彩色输出和表格；tqdm（tqdm）：进度条
+  - 10. 测试
+    - **pytest（pytest）：事实上的测试标准**
+    - pytest-cov、coverage：统计测试覆盖率
+    - pytest-mock：提供 mocker 夹具；也可以用标准库 unittest.mock
+    - responses（responses）：模拟 requests 的 HTTP 响应
+    - hypothesis（hypothesis）：自动生成用例的属性测试
+    - testcontainers（testcontainers）：测试时启动真实数据库容器
+  - 11. 代码质量（命令行工具，代码里不 import）
+    - **ruff：代码检查加格式化，一个工具顶多个**
+    - black：格式化；isort：import 排序
+    - mypy、pyright：静态类型检查
+    - pre-commit：提交前自动跑检查
+  - 12. 任务、重试与日志
+    - celery（celery）：分布式任务队列
+    - apscheduler（apscheduler）：定时任务
+    - tenacity（tenacity）：重试
+    - kafka-python（kafka）：Kafka 客户端；pika（pika）：RabbitMQ 客户端
+    - loguru（loguru）：零配置的日志库
+    - faker（faker）：生成测试数据
+  - 13. import 名 → 安装名（常见的不一致）
+    - **cv2 → opencv-python；PIL → Pillow**
+    - sklearn → scikit-learn；skimage → scikit-image
+    - yaml → PyYAML；dotenv → python-dotenv
+    - bs4 → beautifulsoup4；fitz → pymupdf
+    - docx → python-docx；pptx → python-pptx
+    - dateutil → python-dateutil；Crypto → pycryptodome
+    - serial → pyserial；jwt → PyJWT；zmq → pyzmq
+    - attr → attrs；git → GitPython；OpenSSL → pyOpenSSL
+    - **规律：安装名常带连字符或 python 前缀；import 名由包作者定**
+  - 14. 表里没有的功能，怎么找库
+    - pypi.org：官方索引，看下载量和最近发布时间
+    - GitHub 搜 awesome-python：按用途整理的清单
+    - 看同类开源项目用了什么：读它的 pyproject.toml
+  - 15. 选库原则
+    - **先看项目已经用了什么，同一种用途不重复引入**
+    - 看维护状态：最近一年有没有发版、文档是否完整
+    - 看配套：FastAPI 项目优先 pydantic、httpx、SQLModel
+    - 看许可证：商用项目避开 GPL 类许可证
+
+- 十、工业项目常见套路
+  - 1. 目录结构（src 布局）
+    - pyproject.toml：项目元数据、依赖、工具配置
+    - src/包名/：源码；__init__.py 标记包；py.typed 声明本包带类型
+    - tests/：测试；conftest.py 是 pytest 的公共夹具文件
+    - README.md：怎么安装、怎么跑；.env.example 列出需要哪些环境变量
+    - Makefile 或 justfile：把常用命令收在一处，先看它
+  - 2. 配置管理
+    - **三层覆盖：代码里的默认值 < 配置文件 < 环境变量**
+    - 敏感信息走环境变量或 .env；.env 不进 Git，只提交 .env.example
+    - pydantic-settings：把环境变量映射成带类型的配置对象
+  - 3. 依赖注入的常见形态
+    - 没有统一容器：多数项目在入口处创建对象，再用构造参数往下传
+    - FastAPI 的 Depends()：框架按函数签名自动注入
+    - pytest 的夹具：测试里用假对象替换真实依赖
+    - **读代码：参数是抽象类型时，去入口文件找实际传入的是什么实现**
+  - 4. 插件与扩展点
+    - 注册表：装饰器把函数或类登记进字典，按名字取用
+    - **入口点：在 pyproject.toml 的 [project.entry-points] 登记**
+    - 钩子函数：约定名字的函数，框架在固定时机调用
+      - pytest：setup_module、teardown_module；conftest.py 里的 pytest_addoption
+  - 5. 测试工程化
+    - 约定：文件名 test_xxx.py，函数名 test_xxx，断言直接写 assert
+    - **fixture：@pytest.fixture 声明，测试函数用同名参数接收**
+    - 参数化：@pytest.mark.parametrize("a, expected", [(1, 2), (2, 4)])
+    - 临时替换：monkeypatch.setattr(模块, "名字", 假对象)
+    - 异常断言：with pytest.raises(ValueError):
+    - 运行：pytest -v；只跑一个用例：pytest tests/test_x.py::test_y
+  - 6. 代码规范工具
+    - **格式化与检查：ruff format、ruff check（以 PEP 8 为基础）**
+    - 类型检查：mypy 或 pyright，在 CI 里强制
+    - 提交前钩子：pre-commit
+    - 和 Java 规范对应
+      - 阿里 Java 规范 → PEP 8 加团队的 ruff 配置
+      - Checkstyle → ruff；SpotBugs → ruff 规则集、pylint
+
+- 十一、读懂一个真实项目的步骤
+  - 1. 先跑起来
+    - 读 README 和 pyproject.toml，确认 Python 版本范围
+    - 新建虚拟环境并激活，确认 which python 指向它
+    - 按项目方式装依赖：pip install -e ".[dev]" 或 uv sync
+    - **跑测试：pytest；全绿说明环境没问题**
+  - 2. 找入口
+    - 命令行工具：看 pyproject.toml 的 [project.scripts]
+    - Web 服务：全局搜索 uvicorn、FastAPI(、if __name__ == "__main__"
+    - 库：看包的 __init__.py 对外导出了什么
+  - 3. 顺着一条主线读
+    - **挑一个最简单的用例，从入口开始单步调试**
+    - PyCharm 打断点后点 Debug，一步一步看变量怎么变
+    - **不认识的函数：跳转 → 看路径属于哪个包 → 看签名和文档**
+    - 看不懂的语法：对照第五章、第六章
+    - 自己画调用链：入口 → 调了谁 → 传了什么 → 返回什么
+  - 4. 验证自己真的懂了
+    - 改一处并加日志，重新运行看输出
+    - 在交互环境里单独调用那个函数试
+    - 给它补一个测试，能写对才算真懂
+  - 5. 实用调试技巧
+    - **代码里写 breakpoint()：运行到这里会停下，进入 pdb**
+    - 打印对象：print(repr(x))；大对象用 pprint
+    - 看耗时：python -m cProfile -s cumtime 脚本.py
+
+- 十二、新手高频坑与疑难问题
+  - 1. 装了包却 import 不到
+    - 多半装到了另一个解释器：对照 which python 和 pip show 的 Location
+    - 或者安装名和 import 名不一致（见第九章第 13 节）
+  - 2. 直接运行包里的文件报相对导入错误
+    - 报错：attempted relative import with no known parent package
+    - 原因：这个文件被当成了顶层脚本
+    - **解法：在项目根目录改用 python -m 包名.模块名**
+  - 3. 循环导入
+    - 现象：报 partially initialized module，通常发生在启动时
+    - 原因：两个模块在顶层互相 import
+    - **解法：把 import 挪进函数内部，或把公共部分抽到第三个模块**
+  - 4. 可变默认参数：def f(x=[]) 的列表在多次调用间共享
+  - 5. 浅拷贝：b = a 只是多了一个引用，改 b 也会改 a
+    - **要独立副本：a.copy()、copy.copy、copy.deepcopy**
+  - 6. is 和 ==：is 比较是否同一个对象，== 比较值
+    - **和 None 比较一律写 is None、is not None**
+  - 7. 闭包晚绑定：循环里创建的函数共用循环变量（见第五章第 2 节）
+  - 8. Windows 下读中文文件乱码或报 UnicodeDecodeError
+    - **原因：默认编码是系统本地编码；显式写 encoding="utf-8"**
+  - 9. 遍历列表的同时删除元素，导致漏掉元素
+    - 解法：遍历副本、用推导式生成新列表，或倒序遍历
+  - 10. 调用异步函数忘了 await，拿到一个 coroutine 对象
+  - 11. 用多线程跑计算密集任务却不提速：受 GIL 限制，改用进程池
+  - 12. 把包装进全局环境：换个项目就版本冲突
+    - **每个项目一个虚拟环境；全局环境不动**
+  - 13. 找不到某个方法的定义
+    - 它可能由 __getattr__、元类或装饰器在运行期生成
+    - **排查：inspect.getsource(类)、看 __mro__、全仓库搜方法名**
+  - 14. 项目里的 json.py、random.py 遮住了标准库
+    - 改名；并在 IDE 里检查 import 实际指向哪个文件
+  - 15. 读 ORM 或配置库时，属性在类定义里找不到
+    - 用了描述符或 __getattr__：property 就是一种描述符
+    - 排查：print(vars(对象))、print(type(对象).__mro__)
+
+- 核心重点速览（全图总结）
+  - **1. jar 对应分发包，.m2 对应 site-packages，pom.xml 对应 pyproject.toml**
+  - **2. import 会执行模块顶层代码且只执行一次；函数名不带括号是传函数本身**
+  - **3. 装饰器就是把函数交给装饰器再换回来；多层叠加时从下往上读**
+  - **4. yield 是“暂停并交出一个值”，用来逐条处理大数据**
+  - **5. with 相当于 try-with-resources；读写文本文件显式写 encoding="utf-8"**
+  - **6. 类型注解运行时不强制；外部来的数据用 pydantic 校验**
+  - **7. 查来源：IDE 跳转看路径，再用 __module__、pip show 反查**
+  - **8. 一个项目一个虚拟环境；装了却导入不到，先查用的是哪个解释器**
+  - **9. CPU 密集用进程，IO 密集用线程或异步；事件循环里不写阻塞调用**
+  - **10. 读项目四步：跑通 → 找入口 → 顺一条主线调试 → 改一处验证**

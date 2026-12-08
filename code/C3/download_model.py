@@ -1,5 +1,10 @@
+import os
+
 import requests
 from pathlib import Path
+
+# 与 huggingface_hub 的 HF_ENDPOINT 环境变量约定一致，国内网络默认走镜像
+HF_ENDPOINT = os.getenv("HF_ENDPOINT", "https://hf-mirror.com")
 
 def download_visualized_bge_model():
     """
@@ -9,7 +14,7 @@ def download_visualized_bge_model():
     # 定义模型路径和下载URL
     model_dir = Path("../../models/bge")
     model_file = model_dir / "Visualized_base_en_v1.5.pth"
-    download_url = "https://huggingface.co/BAAI/bge-visualized/resolve/main/Visualized_base_en_v1.5.pth?download=true"
+    download_url = f"{HF_ENDPOINT}/BAAI/bge-visualized/resolve/main/Visualized_base_en_v1.5.pth?download=true"
     
     # 检查模型文件是否已存在
     if model_file.exists():
