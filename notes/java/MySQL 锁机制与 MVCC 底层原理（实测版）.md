@@ -1,0 +1,486 @@
+# MySQL 锁机制与 MVCC 底层原理（实测版）
+
+> 来源：本机 MySQL 26.7.0 临时实例 50 多组实验 + MySQL 8.0 官方手册 https://dev.mysql.com/doc/refman/8.0/en/innodb-locking.html
+
+- 零、先看这里：这张图怎么用
+  - 和 03_MySQL 图的关系：那张是面试口径的概览，这张是逐条实测的深挖
+    - 索引优化、慢 SQL、分库分表、主从复制仍在 03 图，这里不重复
+    - 实测中发现与常见教材不一致的地方，都单独标了“与教材不同”
+  - 实测环境：MySQL 26.7.0，InnoDB，默认隔离级别 REPEATABLE-READ
+    - 本机临时实例上跑了 50 多组实验，编号 E1 到 E54
+    - 线上多半是 5.7 或 8.0，版本相关的结论请按第十章在自己的实例上量一遍
+    - 文档：5.7 用 information_schema 的 INNODB_LOCKS 与 INNODB_LOCK_WAITS 看锁
+  - 三个标签的含义
+    - 实测：本机 26.7.0 上跑出来的结果，后面跟实验编号
+    - 文档：MySQL 8.0 官方手册的说法，本机没法直接观察
+    - 教材：常见书籍与博客的说法，少数与实测不一致
+  - **看锁的三条命令：data_locks 看持锁，innodb_lock_waits 看等待，STATUS 看死锁**
+    - 看谁持有什么锁：`performance_schema.data_locks`
+    - 看谁在等谁：`performance_schema.data_lock_waits`
+    - 一条 SQL 看等待链：`sys.innodb_lock_waits`
+    - 看最近一次死锁：`SHOW ENGINE INNODB STATUS`
+    - 看打开的事务：`information_schema.innodb_trx`
+    - 看表级元数据锁：`performance_schema.metadata_locks`
+  - 延伸阅读（官方手册）
+    - [InnoDB Locking：锁的类型与兼容性](https://dev.mysql.com/doc/refman/8.0/en/innodb-locking.html)
+    - [Transaction Scheduling：CATS 调度](https://dev.mysql.com/doc/refman/9.2/en/innodb-transaction-scheduling.html)
+    - [InnoDB 启动参数与默认值（8.0）](https://docs.oracle.com/cd/E17952_01/mysql-8.0-en/innodb-parameters.html)
+
+- 一、锁的全景：四个层级
+  - **粒度越大越安全但并发越低：全局锁、表级锁、行级锁逐级变细**
+  - 全局锁：让整个实例只读（实测 E54）
+    - **`FLUSH TABLES WITH READ LOCK`：整库只读，常用于逻辑备份**
+      - 实测：别的会话读正常，写入等满 `lock_wait_timeout` 后报 1205
+      - 实测：持有者拿到的是 GLOBAL 与 COMMIT 两把 SHARED 元数据锁
+      - 风险：期间业务写入全部停摆，InnoDB 表可用 `--single-transaction` 备份（文档）
+    - `LOCK INSTANCE FOR BACKUP`：8.0 的备份锁，文档要求 BACKUP_ADMIN 权限
+      - 实测：别的会话 DML 正常，DDL 被挡，持有 BACKUP LOCK
+  - 表级锁
+    - 显式表锁 `LOCK TABLES t READ` 或 `WRITE`（实测 E54）
+      - READ：别人可读不可写；WRITE：别人读写都要等
+      - 坑：持有期间该会话访问没锁的表直接报 1100（实测）
+    - **元数据锁 MDL：Server 层的表级锁，自动加，事务结束才释放**
+      - 作用：防止 DDL 与正在进行的查询或 DML 冲突
+      - 实测 E17：普通 SELECT 持有 SHARED_READ，直到事务结束
+      - 实测 E17：ALTER 先拿 SHARED_UPGRADABLE，再排队等 EXCLUSIVE
+    - 意向锁 IS 与 IX：表级，声明“表里已有或即将有行锁”
+      - 实测：加行锁的语句都会先给表加 IX 或 IS
+      - 作用：判断能否加整表锁时不必逐行检查；只挡 LOCK TABLES ... WRITE
+    - AUTO-INC 锁：给自增列取号用的表级锁
+      - 实测默认 `innodb_autoinc_lock_mode=2`：不加表锁，批量插入不保证连续
+      - 文档：2 是 8.0 默认；语句格式的 binlog 要用 1 才安全
+  - **行级锁：InnoDB 的主力，加在索引记录上而不是“行”上**
+    - 记录锁：只锁一条索引记录
+    - 间隙锁：锁两条记录之间的开区间，只挡插入
+    - 临键锁：记录加上它前面的间隙，左开右闭
+    - 插入意向锁：插入前对目标间隙加的特殊间隙锁
+    - 锁表里的样子（实测）：`X,REC_NOT_GAP`、`X,GAP`、`X,GAP,INSERT_INTENTION`
+    - next-key 锁在锁表里没有后缀，直接显示成 `X` 或 `S`
+  - **两阶段锁：行锁在 COMMIT 或 ROLLBACK 时才释放，语句执行完不放**
+    - 实测 E42：BEGIN 后 UPDATE 执行完，锁仍在；COMMIT 之后才消失
+    - 实测 E42：autocommit=1 时每条语句自成事务，执行完立即放锁
+    - 所以事务越长持锁越久：不在事务里调 RPC、查缓存、发消息
+  - latch 与 lock 不是一回事（文档）
+    - latch 保护内存数据结构，持有时间极短，没有死锁检测
+    - lock 保护事务要读写的数据，持有到事务结束，有死锁检测
+  - 兼容性
+    - **X 与谁都冲突，S 与 S 兼容，间隙锁与间隙锁永远兼容**
+    - 表级兼容矩阵（文档）：IX 与 IX、IS 兼容，X 与谁都冲突
+    - 实测 E9：两个会话同时拿到同一间隙的 X 间隙锁，状态都是 GRANTED
+  - 两个超时参数各管一类锁（实测默认值）
+    - **`innodb_lock_wait_timeout`：行锁等待，默认 50 秒**
+    - **`lock_wait_timeout`：元数据锁等待，默认 31536000 秒，也就是一年**
+
+- 二、行锁加锁规则（RR 隔离级别，实测版）
+  - 三条前提
+    - **行锁加在索引上：条件走哪个索引，锁就落在哪个索引上**
+    - **走二级索引加锁后，还会回到主键把对应行也锁上**
+    - **条件列没有索引：扫到的每一行都加锁，效果等于锁全表**
+      - 实测 E38：6 行全部 next-key 加 supremum，插入 id=12 与 id=100 都被挡
+      - 教材常说“退化为表锁”，准确说是把所有记录和间隙都锁了
+      - RC 下只会保留匹配行的记录锁（实测 E38）
+  - 四条加锁原则（教材，本机实测大体成立）
+    - **原则 1：加锁的基本单位是 next-key lock，左开右闭**
+    - 原则 2：查找过程中访问到的对象才加锁
+    - **优化 1：唯一索引等值查询命中，退化为记录锁**
+    - **优化 2：等值查询没命中，next-key 退化为间隙锁**
+      - 实测 E2：`id=12` 不存在，只锁 (10,15)，没有记录锁
+  - 实测 1：主键等值查询（E1、E2、E30）
+    - **唯一索引等值命中：只锁那一条记录，不加任何间隙锁**
+    - 命中 `id=10`：行锁只有 `X,REC_NOT_GAP` 一条，另有表级 IX
+    - 未命中 `id=12`：只有 `X,GAP`，挂在右边那条 15 上
+    - 命中最大值 `id=25`：只锁这条记录，后面的 supremum 间隙不锁
+      - 与教材不同：部分教材说命中最大值仍会锁住 (25, 正无穷)
+  - 实测 2：非唯一索引等值查询（E3、E16、E39）
+    - **`c=10`：索引上 (5,10] 的 next-key 加 (10,15) 的间隙锁**
+    - 同时给主键 `id=10` 加一把记录锁
+    - `FOR SHARE` 与 `LOCK IN SHARE MODE` 加锁结果完全一样
+    - 加 LIMIT 的影响（E7、E7b）
+      - 只匹配一行时 `LIMIT 2` 仍会加 (10,15) 间隙锁
+      - 匹配到两行、`LIMIT 2` 刚好取满时，不再加后面的间隙锁
+  - 实测 3：主键范围查询（E4、E47、E50）
+    - **`id >= 10 AND id < 12`：起点只加记录锁，终点加 (10,15) 间隙锁**
+      - 实测后果：往 (5,10) 里插入 id=7 成功，插入 id=12 被挡
+      - 与教材不同：教材是 (5,10] 加 (10,15)，本机 (5,10) 是开放的
+    - `id > 5 AND id < 12`：10 加 next-key，15 加间隙锁
+      - 实测后果：插入 id=7 与 id=12 都被挡
+    - `id > 5 AND id <= 10`：只锁 (5,10]，终点后面的间隙开放
+    - `id > 5`：10、15、20、25 全部 next-key，再加 supremum
+    - 规律：主键以 >= 起点且值存在时，起点记录不带前面的间隙
+    - `UPDATE` 与 `SELECT ... FOR UPDATE` 的加锁结果相同（E47）
+  - 实测 4：非唯一索引范围查询（E5、E47）
+    - `c >= 10 AND c < 12`：索引上 (5,10] 加 (10,15)，再加主键记录锁
+    - 起点以 >= 还是 > 开始，结果一样，都没有只加记录锁的优化
+  - 实测 5：唯一二级索引（E30、E40、E47）
+    - 命中 `uk=2`：二级索引与主键各一把记录锁
+    - 未命中且落在中间（表里只有 1 和 3）：只锁 (1,3) 间隙
+    - 超过最大值 `uk=100`：锁在 supremum 上，即 (最大值, 正无穷)
+    - 范围 `uk >= 5 AND uk < 10`：起点仍带 next-key，没有主键那种优化
+  - 实测 6：覆盖索引也锁主键（E41）
+    - `SELECT c FROM t WHERE c=10 FOR UPDATE` 用不到主键，主键记录照样被锁
+  - 实测 7：只锁指定的表（E39）
+    - 联表查询 `FOR UPDATE OF a` 只锁 a 表，另一张表不加锁
+  - 实测 8：刚删除、尚未清理的记录也会被锁（E25）
+    - 删除 id=22 提交后立刻全表扫描加锁，锁列表里仍有 22
+    - 约 2 秒后 purge 清理完，22 才消失
+  - 怎么读锁表里的记录（实测显示形式）
+    - `LOCK_DATA` 是锁所在记录的键值
+    - 间隙锁挂在间隙右边那条记录上，所以要看它左边的那段区间
+    - **`supremum pseudo-record`：每个索引末尾的虚拟记录，代表 (最大值, 正无穷)**
+    - 二级索引的 LOCK_DATA 是“索引列值, 主键值”，比如 `10, 10`
+  - RC 与 RR 的加锁差异（E16、E38）
+    - RC 没有间隙锁：`id=12` 查不到就不留任何锁
+    - RC 扫到不满足条件的行立刻放锁，无索引 UPDATE 只留匹配行的记录锁
+    - 文档：RC 下唯一键冲突检查和外键检查仍然会用间隙锁
+
+- 三、间隙锁与插入：死锁高发区
+  - 为什么需要间隙锁
+    - **RR 要求同一事务内两次范围读结果一致，只锁已有记录挡不住新插入**
+    - 实测 E28：A 范围当前读之后，B 插入 id=22 超时，插入 id=18 成功
+      - A 执行的是 `id > 20 AND id <= 30 FOR UPDATE`，锁到 (20,25] 与 (25, 正无穷)
+  - 间隙锁的三个特性
+    - **只挡插入，不挡对已有记录的读和写**
+    - **间隙锁与间隙锁兼容，哪怕两边都是 X（实测 E9）**
+    - 只在 RR 与 SERIALIZABLE 下使用，RC 下没有（文档与实测 E16）
+  - 插入意向锁
+    - **插入前先对目标间隙加；与间隙锁冲突，与其他插入意向锁兼容**
+    - 实测 E29：A 插入 12 未提交，B 插入 13 成功，B 插入 12 超时
+      - 同一间隙里位置不同互不阻塞，同一位置才冲突
+    - 实测 E8：等待中的插入在锁表里是 `INSERT_INTENTION` 加 `WAITING`
+  - **唯一键冲突检查会先对已存在的那条记录加 S 锁（实测 E10a）**
+    - 别的事务正锁着这条记录时，插入表现为等锁超时 1205，而不是 1062
+    - 实测 E10b：对方删除并提交后，插入成功
+    - 重复键是主键：S 记录锁；是唯一二级索引：S next-key 锁（E45）
+  - 实测死锁场景 1：两个事务以相反顺序更新多行（E11）
+    - A 先改 0 再改 5，B 先改 5 再改 0，互相等待成环
+    - 线上最常见的死锁，解法是所有事务统一按主键顺序更新
+  - 实测死锁场景 2：先锁不存在的行，再插入（E9）
+    - 两个会话都执行 `id=12 FOR UPDATE`，各自拿到同一间隙的 X 间隙锁
+    - 接着都插入 12：插入意向锁被对方的间隙锁挡住，形成环
+    - 结果：后请求的一方报 1213 并回滚，另一方插入成功
+    - **对应业务写法：“先 SELECT 判断不存在，再 INSERT”**
+  - 实测死锁场景 3：三个会话插入同一个唯一键（E10c）
+    - 第一个会话插入未提交，另外两个插入重复键进入等待
+    - 第一个回滚后，两个等待者各持 supremum 上的 X 间隙锁，互等插入意向锁
+    - 结果：先到的等待者被回滚，后到的插入成功
+  - 实测死锁场景 4：共享锁升级排他锁（E31）
+    - 两个会话都对同一行 `LOCK IN SHARE MODE`，再各自 UPDATE
+    - 升级 X 锁时互相等待，后执行的一方被回滚
+  - INSERT ... ON DUPLICATE KEY UPDATE 怎么加锁、怎么死锁（E35、E36、E45、E48）
+    - 重复键是主键：命中后加 X 记录锁；普通 INSERT 撞主键加 S 记录锁
+    - 重复键是唯一二级索引：ODKU 加 X next-key 锁，普通 INSERT 加 S next-key 锁
+    - **死锁成因 1：S 锁升级 X 锁时互等（E35）**
+      - 两个会话先后插入重复键失败，各持 S 锁；再各自 ODKU，后到的报 1213
+    - **死锁成因 2：间隙锁与插入意向锁互等（E36、E48）**
+      - 第一个会话插入未提交又回滚：两个等待者互等，后到的报 1213
+      - 对已存在的行：3 个等待者时同样出现 1213，成环的是主键 supremum 间隙锁
+    - 第一个会话提交时不出错：等待者依次执行（E36，两个等待者都成功）
+    - **报 1062 之后事务不结束，S 锁与主键末尾的间隙锁一直持有（E45）**
+    - **应用侧：把 1213 当可重试错误，重试前重新读数据**
+  - `REPLACE INTO` 比 ODKU 锁得更多（E45）
+    - 等价于删除再插入：二级索引上重复记录及其后一条都加 next-key 锁
+  - 怎么避开间隙锁死锁
+    - 业务能接受就改 RC；插入前不要用 `SELECT ... FOR UPDATE` 探测
+    - 用唯一键加 ODKU 代替“先查后插”，并做好重试
+    - 多行更新按固定顺序；事务尽量短，不在事务里调 RPC
+
+- 四、MVCC 原理
+  - MVCC 要解决什么
+    - **让读不阻塞写、写不阻塞读：读走旧版本快照，写才加锁**
+    - 修改前先保留旧版本，每个事务按自己的“视图”决定看到哪个版本
+  - 三个组成部分
+    - **隐藏列：每行多存 DB_TRX_ID（6 字节）与 DB_ROLL_PTR（7 字节）**
+      - DB_TRX_ID：最后修改这行的事务 id
+      - DB_ROLL_PTR：指向 undo 里的上一个版本
+      - 实测（死锁文本里的记录 dump）：字段顺序是主键、trx_id、roll_ptr、用户列
+      - 文档：没有主键时还有 DB_ROW_ID，InnoDB 用它建聚簇索引
+    - undo log 版本链
+      - **每次修改都把旧值写进 undo，roll_ptr 指向它，链头是最新版本**
+      - 沿着链往前找，就能找到事务该看到的那个版本
+    - **ReadView：某一时刻“哪些事务还没提交”的快照，四个字段**
+      - m_ids：生成视图时活跃的事务 id 列表
+      - min_trx_id：m_ids 里最小的那个
+      - max_trx_id：系统下一个要分配的事务 id，不是 m_ids 的最大值
+      - creator_trx_id：创建这个视图的事务自己的 id
+  - **可见性判断：拿版本的 trx_id 与 ReadView 的四个字段比较**
+    - 等于 creator_trx_id：自己改的，可见
+    - 小于 min_trx_id：生成视图前就已提交，可见
+    - 大于等于 max_trx_id：视图生成之后才开的事务，不可见
+    - 在 m_ids 里：生成视图时还活跃，不可见
+    - 不在 m_ids 里且小于 max_trx_id：已提交，可见
+    - 不可见就沿 roll_ptr 找上一个版本，重复判断
+  - **RC 与 RR 的本质区别只有一个：ReadView 在什么时候生成**
+    - RR：事务里第一次快照读时生成，之后一直复用（实测 E13）
+    - RC：每条语句都重新生成（实测 E14）
+    - `START TRANSACTION WITH CONSISTENT SNAPSHOT`：BEGIN 时立刻生成（E13）
+  - 快照读与当前读
+    - 快照读：普通 `SELECT`，走 MVCC，不加行锁
+      - 实测 E52：普通 SELECT 后行锁列表为空，只持有表的 SHARED_READ 元数据锁
+    - **当前读：`SELECT ... FOR UPDATE`、`UPDATE`、`DELETE`，读最新版并加锁**
+      - `LOCK IN SHARE MODE` 与 `FOR SHARE` 也是当前读，加的是 S 锁（实测 E52）
+  - 实测 1：RR 下快照读不受别的事务提交影响（E12）
+    - A 读到 10；B 改成 100 并提交；A 再读仍然是 10
+    - A 执行 `UPDATE d=d+1` 后再读变成 101，因为 UPDATE 是当前读
+    - **这就是“读不到却被改到”，要避免就先用当前读加锁再更新**
+  - 实测 2：ReadView 不是 BEGIN 时建的（E13）
+    - BEGIN 之后别的会话改成 66，A 第一次读拿到 66
+    - 改用 `WITH CONSISTENT SNAPSHOT` 后，读到的是 BEGIN 之前的值
+  - 实测 3：RC 每条语句一个新快照（E14）
+    - B 改成 99 并提交后，A 再读就是 99
+  - **实测 4：RR 的幻读只解决了一半（E15）**
+    - B 插入 22 后，A 两次 COUNT 都是 1
+    - A 自己执行一次范围 UPDATE 后再 COUNT 变成 2
+    - 原因：UPDATE 是当前读，改完后新行的 trx_id 变成了自己，于是可见
+  - 实测 5：三个隔离级别下读到什么（E51）
+    - A 改了未提交：READ-UNCOMMITTED 读到 77，RC 与 RR 读到 10
+  - 长事务、purge 与 history list
+    - **旧版本要等所有 ReadView 都不再需要它才能删，这个清理叫 purge**
+    - 实测 E18：开着长事务时，别的会话提交 40 个小事务，history list 从 45 到 85
+      - history list length 统计的是事务数，不是行版本数
+      - 长事务结束后 40 秒内没有回落，本机 purge 是惰性推进的
+    - 线上影响：undo 表空间膨胀、查询变慢，第一步先杀长事务
+  - 8.0 的两个轻量写法（实测 E19）
+    - `FOR UPDATE NOWAIT`：有锁立刻报 3572，不等待
+    - `FOR UPDATE SKIP LOCKED`：跳过被锁的行，实测只返回没被锁的 15
+    - 适合任务队列类场景：多个消费者各取各的行，互不等待
+
+- 五、隔离级别是怎么实现的
+  - 四个级别各自解决了什么（文档）
+    - READ-UNCOMMITTED：不加锁也不校验可见性，连未提交的版本都能读到
+    - READ-COMMITTED：解决脏读，靠每条语句重建 ReadView
+    - REPEATABLE-READ：解决不可重复读，靠复用同一个 ReadView；默认级别
+    - SERIALIZABLE：读也加锁，读写完全串行
+  - **RR 靠两套机制：快照读用 MVCC，当前读用 next-key 锁**
+  - 实测：SERIALIZABLE 下普通 SELECT 也加 S 锁（E34）
+    - 加的是 `S,REC_NOT_GAP`，另一个会话 UPDATE 这一行会等锁超时
+  - RC 的半一致读（实测 E32，文档）
+    - UPDATE 扫到被别的事务锁住的行时，先拿最近提交的版本判断是否匹配
+    - **不匹配就跳过这一行，不去等锁**
+    - 实测：A 改了 id=5 未提交，B 的无索引 UPDATE 在 RR 下超时，在 RC 下成功
+  - **RR 下的 `INSERT ... SELECT` 会锁源表（实测 E33）**
+    - 源表上加 `S,REC_NOT_GAP`，别的会话更新源行会超时
+    - 同样的语句在 RC 下不给源表加锁
+    - 线上提示：用 INSERT ... SELECT 搬大表数据，尽量放到 RC 或低峰期
+  - **RC 没有间隙锁，这是不少公司把隔离级别改成 RC 的主要原因**
+    - 扫到不匹配的行立刻放锁，死锁和锁等待都少
+    - 代价：一个事务里两次读可能不一样，业务逻辑要能接受
+    - 文档：RC 用于复制时要求 `binlog_format=ROW`
+
+- 六、存储底层：行、页、B+ 树
+  - 表空间与磁盘文件（实测 E22）
+    - **`innodb_file_per_table=ON`：每张表一个 .ibd 文件，默认开启**
+    - `ibdata1` 是系统表空间；`mysql.ibd` 是数据字典
+    - `undo_001` 与 `undo_002` 是 undo 表空间；`binlog.000001` 在数据目录下
+    - `#innodb_redo/` 下有 32 个 redo 文件；双写文件是两个 `.dblwr`
+  - 页：InnoDB 做磁盘 IO 的基本单位
+    - **页固定 16KB，由 `innodb_page_size` 决定，初始化后不能改**
+    - 实测缓冲池里的页类型：INDEX、UNDO_LOG、SYSTEM、INODE、IBUF_BITMAP
+    - 页内结构（文档）：页头、页目录、用户记录、空闲空间、页尾
+    - 页目录把页内记录分组，查找时先二分定位到组，再在组内遍历
+  - 行格式
+    - **实测默认 `innodb_default_row_format=dynamic`**
+    - 行头记录变长列的长度表与 NULL 位图（文档）
+    - 行溢出：过长的列只在行里留 20 字节指针，完整值放溢出页（文档）
+    - 实测：死锁文本显示 `compact format`，`n_fields 5`，含 trx_id 与 roll_ptr
+  - B+ 树
+    - **聚簇索引叶子存整行；二级索引叶子存索引列加主键，查别的列要回表**
+    - 实测 E24：t 表主键的根页在第 4 页，idx_c 的根页在第 5 页
+    - **非叶子节点只存键和页号，每页能放上千个指针，树高通常 3 层（估算）**
+    - 估算：每行 1KB 时 3 层约两千万行，行越小能放的越多（未实测）
+  - 页分裂与空间利用率
+    - 往满页中间插入会分裂：新开一页并移动一半记录（文档）
+    - 实测 E43：20 万行，顺序主键占 20.0 MB，乱序插入占 24.0 MB
+    - **所以主键要短、趋势递增；随机主键写入的放大本机没有测**
+  - Change Buffer 与 Adaptive Hash Index 见第七章
+
+- 七、内存与磁盘：一条 UPDATE 背后发生了什么
+  - Buffer Pool：把磁盘页缓存在内存里
+    - **`innodb_buffer_pool_size` 是最该先调大的参数，常设为内存的 50% 到 75%**
+      - 这是经验值；本机实测默认只有 128MB，生产要显式设置
+    - 改进的 LRU：链表分 young 与 old 两段，新读入的页先放在 old 区头部
+      - 实测 `innodb_old_blocks_pct=37`：old 区占 37%
+      - 实测 `innodb_old_blocks_time=1000`：在 old 区待满 1 秒再被访问才进 young
+      - **目的：全表扫描这种一次性读的页留在 old 区，不冲掉真正的热点页**
+    - 文档：LRU List 管淘汰，Flush List 管刷脏，Free List 管空闲页
+    - 实测 STATUS：`Buffer pool size 8191` 页，`Old database pages 568`，`Modified db pages 89`
+  - **WAL：先写日志再刷数据页，把随机写变成顺序写**
+    - 提交时只保证日志落盘，脏页由后台线程之后刷回磁盘
+  - redo log
+    - **记录“哪个页改成了什么”的物理日志，保证事务持久性**
+    - 实测 `innodb_redo_log_capacity=100MB`，`innodb_flush_log_at_trx_commit=1`
+    - LSN 是日志的全局递增序号；mtr 保证同一页内修改的原子性（文档）
+    - 8.0.30 起用 `innodb_redo_log_capacity` 取代 `innodb_log_file_size`（文档）
+      - 本机实测：后者已经不存在
+    - 实测 STATUS 的 LOG 节：`Log capacity 104857600`、`Log sequence number`
+  - undo log
+    - 回滚与 MVCC 共用同一份日志
+    - 实测：`innodb_undo_log_truncate=ON`，`innodb_max_undo_log_size=1GB`
+  - doublewrite
+    - **先顺序写进双写文件，再写到数据页原位置，解决“页只写了一半”**
+    - 实测 `innodb_doublewrite=ON`，文件 `#ib_16384_0.dblwr` 与 `#ib_16384_1.dblwr`
+  - Change Buffer
+    - **二级索引页不在内存时，先把修改记在 change buffer，读到该页时再合并**
+    - 实测 E49：缓冲池缩到 8MB 后插入 30 万行，`ibuf_merges_insert` 从 47626 到 101898
+    - **只对非唯一二级索引有效，唯一索引必须读页做冲突检查（文档）**
+    - 写多读少的库收益大；缓冲池足够大时基本用不上
+  - Adaptive Hash Index
+    - InnoDB 自动给热点页建哈希索引，省掉 B+ 树的查找（文档）
+    - **实测本机默认 OFF，而 8.0 文档默认 ON**
+    - 文档：写入特别重的系统可以关闭，减少哈希表的争用
+  - binlog 与两阶段提交
+    - **redo log 与 binlog 必须同时成功或同时失败，靠内部两阶段提交保证**
+      - 文档流程：redo prepare，写 binlog 并刷盘，redo commit
+      - 实测 E23：一个事务的 binlog 事件依次是 GTID、`Query BEGIN`、`Table_map`、行事件、`Xid`
+    - **实测默认 `sync_binlog=1` 与 `innodb_flush_log_at_trx_commit=1`，即“双 1”**
+    - `binlog_format=ROW`、`binlog_row_image=FULL`（实测默认值）
+  - 一条 UPDATE 的完整流程（文档口径，细节未逐条实测）
+    - 执行器调 InnoDB，在 Buffer Pool 里按索引找到目标页
+    - 给目标行加 X 行锁，写 undo，旧版本挂进版本链
+    - 修改内存页并把它记为脏页，redo 先写进 log buffer
+    - 提交：redo prepare，写 binlog，redo commit
+    - 脏页由后台线程之后刷盘，不用等到提交时
+  - 后台线程（文档）与本机实测参数
+    - Page Cleaner 负责刷脏；Purge Thread 负责清理旧版本
+    - IO Thread 处理异步读写；本机实测 4 个写线程、5 个读线程
+  - 8.0 文档默认值与本机 26.7.0 的差异（对比 29 个参数，8 个不同）
+    - `innodb_io_capacity`：8.0 是 200，本机 10000
+    - `innodb_io_capacity_max`：8.0 至少 2000，本机 20000
+    - `innodb_adaptive_hash_index`：8.0 是 ON，本机 OFF
+    - `innodb_change_buffer_max_size`：8.0 是 25，本机 5
+    - `innodb_page_cleaners` 与 `innodb_purge_threads`：8.0 都是 4，本机都是 1
+    - `innodb_log_buffer_size`：8.0 是 16MB，本机 64MB
+    - `innodb_doublewrite_pages`：8.0 等于写线程数，本机 128
+    - **提醒：默认值随版本变，调优前先用 `SHOW VARIABLES` 看自己实例的真实值**
+
+- 八、死锁与锁等待
+  - 先分清两个错误码（实测 E53）
+    - **1205 是等锁超时：只回滚当前语句，事务还开着，之前的锁也没放**
+    - **1213 是死锁：InnoDB 回滚整个事务，并释放它持有的全部锁**
+    - **应用层要区别对待：1205 之后显式 ROLLBACK，1213 整个事务重来**
+  - 死锁怎么被发现
+    - 等待图里出现环就是死锁，事务每次等锁时都会检查（文档）
+    - `innodb_deadlock_detect` 默认 ON（实测）
+    - 实测 E37：关掉之后，互相等待的两个事务都等满超时时间，报 1205
+    - 文档：热点行并发极高时，检测本身很耗 CPU，可以关掉改靠超时兜底
+  - 谁被回滚
+    - **文档：InnoDB 挑回滚代价最小的事务，按插入、更新、删除的行数衡量**
+    - 实测 E11：改了 1 行的事务被回滚，改了 3 行的事务继续执行
+  - CATS 调度：高并发下谁先拿到锁（8.0.3 起默认，文档）
+    - 全称 Contention-Aware Transaction Scheduling，按“放锁后能唤醒多少事务”排优先级
+    - 实测：`innodb_trx` 表里有 `trx_weight` 与 `trx_schedule_weight` 两列
+    - 文档：后到的事务可能因为调度权重更高而先拿到锁
+  - **死锁是常态不是故障：目标是降低概率加自动重试，而不是彻底消灭**
+  - 死锁排查四步
+    - 第 1 步：`SHOW ENGINE INNODB STATUS`，看 `LATEST DETECTED DEADLOCK`
+    - **第 2 步：读死锁文本，先看 HOLDS THE LOCK(S)，再看 WAITING FOR**
+      - `lock_mode X locks gap before rec`：间隙锁
+      - `lock_mode X insert intention waiting`：在等插入意向锁
+      - `lock mode S locks rec but not gap`：记录上的 S 锁
+    - 第 3 步：`sys.innodb_lock_waits` 看当前谁在等谁，字段有 waiting_pid 与 blocking_pid
+    - 第 4 步：对照第三章，判断是哪一类死锁场景
+  - 默认只记录最近一次死锁，想留全量要打开 `innodb_print_all_deadlocks`（实测默认 OFF）
+    - 打开后每次死锁都写进错误日志
+  - 观测指标（名字均为实测）
+    - `SHOW GLOBAL STATUS LIKE 'Innodb_row_lock%'`：waits、time、time_avg、time_max
+    - `information_schema.INNODB_METRICS`：`lock_deadlocks`、`lock_timeouts`
+    - 错误次数：`events_errors_summary_global_by_error` 里 1205、1206、1213 的计数
+    - 1206：锁结构占用的内存过多（文档），极少见，调大 `innodb_buffer_pool_size`
+  - 预防清单
+    - 多行操作按固定顺序；事务尽量短；失败按 1213 重试
+    - 把死锁次数接进监控告警，不要等业务方反馈
+    - 热点行（比如抢购计数）的更新考虑挪到 Redis 或拆成多行
+
+- 九、线上疑难问题与排查
+  - 1. 加字段时整表读写突然全卡死（实测 E17）
+    - **MDL 连坐：长事务占着元数据读锁，DDL 拿不到写锁，后面的查询全排队**
+    - 过程：长事务持有 SHARED_READ，ALTER 排队等 EXCLUSIVE，新 SELECT 也排在后面
+    - 排查：`information_schema.innodb_trx` 找最老的事务，`metadata_locks` 看谁在等
+    - **处理：kill 长事务；DDL 前把 `lock_wait_timeout` 设小；用 gh-ost 或 pt-osc**
+  - 2. 一条没走索引的 UPDATE 把整张表锁了（实测 E16、E38）
+    - **没走索引的写语句最危险：RR 下会锁住全表所有记录和间隙**
+    - 排查：`data_locks` 里同一个事务锁了大量记录，`LOCK_DATA` 覆盖全表
+    - 处理：补索引；或改 RC；把大事务拆小
+  - 3. 明明是重复键，却报 1205 而不是 1062（实测 E10a）
+    - 原因：重复键检查要先拿 S 锁，而那条记录正被别的事务锁着
+  - 4. 并发 `INSERT ... ON DUPLICATE KEY UPDATE` 报 1213
+    - 原因见第三章：S 锁升级互等，或间隙锁与插入意向锁互等
+    - 1213 不可能完全消灭，重试是通用解，再按第三章的做法降低概率
+  - 5. 事务里“读不到，却被改了”（实测 E12、E15）
+    - 原因：SELECT 是快照读，UPDATE 是当前读，两者看到的版本不一样
+    - **处理：先 `SELECT ... FOR UPDATE` 再更新，或用带版本号条件的 UPDATE**
+  - 6. undo 表空间膨胀、history list 居高不下（实测 E18）
+    - **排查：`information_schema.innodb_metrics` 里的 `trx_rseg_history_len`**
+    - 原因多是长事务或大事务挡住了 purge
+    - 处理：先杀长事务；大批量删除改成小批次、分次提交
+  - 7. 等锁超时之后数据“不一致”（实测 E53）
+    - **原因：1205 只回滚了那一条语句，事务里前面的修改还在**
+    - 处理：应用层捕获 1205 后显式 ROLLBACK，不要只记日志继续往下走
+  - 8. 热点行并发更新，TPS 上不去
+    - 原因：行锁把并发更新串行化，死锁检测还会额外消耗 CPU（文档）
+    - 处理：`innodb_lock_wait_timeout` 调小，让排不上队的请求尽快失败
+    - 处理：业务侧限流、合并写，或把计数挪到 Redis
+  - 9. 慢 SQL、索引失效、深分页、主从延迟
+    - 见 03_MySQL 图的第五、六章，这里不重复
+
+- 十、动手实验清单：在自己的实例上复现
+  - **先量再信：所有结论在自己的实例上复现一遍，才算真的学会**
+  - 准备
+    - 版本：MySQL 8.0 及以上的测试实例；5.7 用 information_schema 的 INNODB_LOCKS 看锁
+    - 开两个命令行窗口，分别当会话 A 与会话 B，每个实验结束后各自 ROLLBACK
+    - 会话里先执行 `SET SESSION innodb_lock_wait_timeout = 4;`，省得干等
+  - 建表与数据（下面所有实验通用）
+    - `CREATE TABLE t (id INT PRIMARY KEY, c INT, d INT, KEY idx_c (c)) ENGINE=InnoDB;`
+    - `INSERT INTO t VALUES (0,0,0),(5,5,5),(10,10,10),(15,15,15),(20,20,20),(25,25,25);`
+  - 观察命令
+    - 看行锁：`SELECT ... FROM performance_schema.data_locks`，重点看 LOCK_MODE 与 LOCK_DATA
+    - 看等待：`SELECT * FROM sys.innodb_lock_waits;`
+    - 看死锁：`SHOW ENGINE INNODB STATUS;`
+    - 看事务：`SELECT * FROM information_schema.innodb_trx;`
+  - 实验 1：看各种查询加了什么锁（对应 E1 到 E6）
+    - A：`BEGIN; SELECT * FROM t WHERE id = 10 FOR UPDATE;` 然后执行观察命令
+    - 把条件依次换成 `id = 12`、`c = 10`、`id >= 10 AND id < 12`、`d = 10`
+    - 切到 RC 再做一遍：`SET SESSION transaction_isolation = 'READ-COMMITTED';`
+  - 实验 2：间隙锁挡住插入（对应 E8）
+    - A：`BEGIN; SELECT * FROM t WHERE id = 12 FOR UPDATE;`
+    - B：`INSERT INTO t VALUES (12,12,12);` 会一直等，直到 A 执行 ROLLBACK
+  - 实验 3：复现一次死锁（对应 E9）
+    - A 与 B 都执行：`BEGIN; SELECT * FROM t WHERE id = 12 FOR UPDATE;`
+    - A 先插入 12，B 再插入 12：B 报 1213
+    - 执行 `SHOW ENGINE INNODB STATUS;` 读死锁文本
+  - 实验 4：验证 MVCC（对应 E12）
+    - A：`BEGIN; SELECT d FROM t WHERE id = 10;` 读到 10
+    - B：`UPDATE t SET d = 100 WHERE id = 10;`
+    - A 再读仍是 10；A 执行 `UPDATE t SET d = d + 1 WHERE id = 10;` 后读到 101
+  - 实验 5：DDL 被长事务卡住并连坐（对应 E17）
+    - A：`BEGIN; SELECT * FROM t LIMIT 1;` 不提交
+    - B：`SET SESSION lock_wait_timeout = 4; ALTER TABLE t ADD COLUMN x INT;` 阻塞
+    - 再开一个窗口执行 `SELECT * FROM t LIMIT 1;` 同样被阻塞
+  - 实验 6：1205 与 1213 回滚范围不同（对应 E53）
+    - 按第九章第 7 条的思路：报错后用观察命令看锁还在不在
+  - 实验 7：长事务挡住 purge（对应 E18）
+    - A 开事务不提交，B 分多次提交 DELETE，观察 `trx_rseg_history_len`
+  - 实验 8：看一个事务的 binlog 事件（对应 E23）
+    - `SHOW BINLOG EVENTS IN 'binlog.000001' FROM 4;` 找 GTID、`Table_map` 与 `Xid`
+  - 实验 9：顺序与乱序插入的空间占用（对应 E43）
+    - 两张表各插 20 万行，一张按主键顺序，一张打乱顺序，比较 .ibd 文件大小
+  - 实验 10：核对自己实例的默认值（对应第七章的差异清单）
+    - `SHOW VARIABLES LIKE 'innodb_%';`
+    - 逐项对照第七章末尾，确认那 8 个参数在你那边各是多少
+
+- 核心重点速览（全图总结）
+  - **1. 行锁加在索引上；条件列没有索引，就把扫到的记录和间隙全锁住**
+    - **走二级索引会连主键一起锁，覆盖索引也不例外**
+  - **2. 唯一索引等值命中只加记录锁，未命中只加间隙锁，其余是 next-key 锁**
+  - **3. 主键范围以 >= 起点且值存在时，起点只加记录锁（实测，与教材不同）**
+  - **4. 间隙锁互相兼容、只挡插入，是 RR 下死锁的主要来源**
+    - **先锁不存在的行再插入，是最典型的间隙锁死锁写法**
+  - **5. 唯一键冲突检查先加 S 锁；ODKU 的死锁出在 S 锁升级与插入意向锁**
+  - **6. MVCC 三件套：隐藏列、undo 版本链、ReadView**
+    - **RC 每条语句生成 ReadView，RR 只在第一次快照读时生成**
+  - **7. 快照读不加锁，当前读加锁；UPDATE 永远读最新版本**
+    - **自己更新过的行会变得可见，所以 RR 的幻读只防住了一半**
+  - **8. 长事务两头出事：挡住 purge 让 undo 膨胀，挡住 DDL 让整表雪崩**
+  - **9. 1205 只回滚语句，1213 回滚整个事务；1213 要当可重试错误处理**
+  - **10. 先写日志再刷数据页：redo 保持久，undo 保回滚，doublewrite 防半页**
+  - **11. 默认值随版本变，别照抄文档，先看自己实例**
+  - **12. 教材和默认值都别直接信，三条命令看锁，在自己的实例上量一遍**

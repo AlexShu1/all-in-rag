@@ -1,0 +1,297 @@
+# DDD 架构设计（落地实测版）
+
+> 来源：本机 JDK 21 + Spring Boot 3.5.16 + Spring Modulith 1.4.14 的 23 个自动化测试实测 + 官方文档 https://docs.spring.io/spring-modulith/reference/1.4/fundamentals.html
+
+- 零、怎么用这张图
+  - 和 08_DDD 图的关系：那张是面试口径的概念全景，这张是“怎么设计、怎么落代码、怎么守住”
+    - 概念定义（实体、值对象、限界上下文的名词解释）看 08 图，这里直接讲做法
+    - 实测中发现的坑和报错原文都写进了对应章节
+  - 实测环境：Spring Boot 3.5.16 + Spring Modulith 1.4.14 + JDK 21 + H2
+    - 一个电商示例工程：order、inventory、payment、notification 四个模块
+    - 23 个自动化测试全绿，输出编号 E1 到 E24
+    - 版本元数据从 Maven Central 逐个核对过，截至 2026-12-09
+  - 三个标签的含义
+    - 实测：本机跑自动化测试得出来的结果，带实验编号
+    - 文档：Spring Modulith 官方文档的说法
+    - 共识：社区与公司实践的通行做法，本机没有验证
+  - **一套代码同时管住三件事：结构（包）、边界（校验）、一致性（事件登记表）**
+  - 延伸阅读（官方文档与项目）
+    - [Spring Modulith 文档 1.4](https://docs.spring.io/spring-modulith/reference/1.4/fundamentals.html)
+    - [Spring Modulith 事件发布登记表](https://docs.spring.io/spring-modulith/reference/1.4/events.html)
+    - [ArchUnit 官网](https://archunit.org/)
+    - [COLA 架构（阿里）](https://github.com/alibaba/COLA)
+
+- 一、DDD 在架构决策里的位置
+  - 它解决的是两个老问题
+    - **大泥球：模块之间随便互相调用，改一处牵全身，没人说得清边界在哪**
+    - 贫血模型：业务规则散落在 Service 的几千行 if-else 里，聚合没有行为
+  - DDD 的两条主线
+    - **战略设计：把系统切成边界清晰的模块（限界上下文），这是架构师的主要产出**
+    - 战术设计：模块内部怎么用聚合、值对象、领域事件组织代码
+  - 什么时候不用 DDD（共识）
+    - 简单 CRUD、报表系统、生命周期只有一天的代码：三层架构更省
+    - 核心域才值得全套投入；支撑域用简化版；通用域直接用现成组件
+  - **模块化单体是微服务之前该有的一步：先用包和校验把边界立起来**
+    - Spring Modulith 的定位：用 Spring Boot 单体实现“限界上下文”的工程化
+    - 实测 E7：模块依赖图可以自动生成，将来要拆微服务时这张图就是拆分依据
+    - 文档：Modulith 官方描述是 “Modular monoliths with Spring Boot”
+
+- 二、战略设计落到包结构
+  - 统一语言直接映射成代码命名
+    - 业务术语 = 包名与类名（order、inventory、payment，而不是 util、manager）
+    - 事件名用过去式：OrderPlaced、OrderLineAdded（实测工程里就是这么命名的）
+  - 一个限界上下文 = 一个模块包（实测工程结构）
+    - `com.example.shop.order` 是订单模块，`order.internal` 是它的内部实现
+    - **模块基包是 API：别的模块只能引用基包里的公开类型**
+    - internal 及更深的子包都是内部，别的模块引用会被校验拒绝（实测 E2）
+  - 主包（@SpringBootApplication 所在包）不属于任何模块
+    - 放跨模块的公共设施：启动类、异步配置等（实测 E11 里 AsyncConfiguration 被共享）
+    - 文档：主包下的直接子包各算一个模块
+  - **子域划分决定模块清单（共识）**
+    - 核心域模块精雕细琢；支撑域简化；通用域（通知、文件）做成事件消费者
+    - 实测工程里 notification 就是纯事件消费者，不依赖任何模块的类
+  - 上下文映射的工程化表达
+    - 模块间依赖关系 = 上下文映射图（实测 E7 能自动生成 PlantUML）
+    - 跨模块调用前先问：该直接依赖，还是该改成监听对方的事件
+    - 防腐层放在模块自己的 internal 里，不让外部模型渗进来（共识）
+
+- 三、战术设计：聚合、实体、值对象（实测）
+  - **聚合根：业务不变量只在它里面守护，构造出来就是合法的**
+    - 实测 E15：订单总额上限 100 万，`addLine` 超限直接抛 `OrderLimitExceededException`
+    - 实测 E15：被拒绝的那一行不会进入聚合，行数不变
+    - 含义：调用方不可能绕过校验“拼”出一个非法订单
+  - 聚合设计四铁律（共识，工程里全部落地）
+    - 外部只通过聚合根改内部对象；OrderLine 没有 public 的修改入口
+    - 聚合要小：订单聚合只含订单行，库存、支付都是别的聚合
+    - 跨聚合只存对方的 ID：OrderLine 存 productId 字符串，不持有 Product 对象
+    - 一个事务只改一个聚合；跨聚合联动走领域事件（第六章实测）
+  - **值对象：不可变、按值相等、校验内聚（实测 E16）**
+    - 用 record 实现：Money(BigDecimal amount, String currency)
+    - 实测 E16：两个 new 出来的 Money("10.00") 相等但不是同一个对象
+    - 实测 E16：add 返回新对象，原对象不变；负数金额与异币种运算都被拒
+    - 两种形态都实测过：订单的 Money 用 @Embeddable 内嵌进表；支付的金额是纯字段
+  - 实体与聚合根的持久化形态
+    - JPA 形态：@Entity + @Id + @Version，映射注解留在 internal 包（实测工程）
+    - **纯领域形态：Payment 不带任何框架注解，持久化交给适配器转换（实测工程）**
+      - 适配器里用 `Payment.rehydrate(id, ...)` 工厂方法从数据库重建聚合
+      - create 走业务校验，rehydrate 原样恢复历史数据，职责分开
+  - **乐观锁：聚合并发的最后一道防线（实测 E17）**
+    - 订单聚合带 @Version 字段
+    - 实测 E17：后提交的拿到 ObjectOptimisticLockingFailureException，先提交的胜利
+    - 最终行数 2：丢失更新没有发生，业务层捕获该异常做重试即可
+  - **聚合内记录领域事件（实测 E24）**
+    - 聚合里挂一个 @Transient 的事件列表，addLine 时往里放 OrderLineAdded
+    - @DomainEvents 注解的方法在 save 时被 Spring Data 自动发布
+    - @AfterDomainEventPublication 在发布后清空列表，防止重复发布
+    - 实测 E24：save 前列表里 2 条，save 后 0 条，测试工具录到 2 个事件
+    - 注意：只有走 Spring Data 的 save 才会发布，手动改集合不发（文档）
+
+- 四、战术设计：应用服务、领域服务、仓储
+  - 应用服务：薄编排层（实测工程的 OrderManagement 就是范本）
+    - 只做五件事：开事务、调仓储取聚合、调聚合方法、保存、发事件
+    - `placeOrder` 全程 10 行：构造聚合、addLine、save、publishEvent
+    - **业务规则禁止写在这里：它该在聚合里（上限校验）或值对象里（金额运算）**
+  - 领域服务：什么时候需要（共识）
+    - 规则涉及多个聚合、放任何一个聚合里都不合适时才建（如跨账户转账）
+    - 无状态、不碰事务与 RPC；没有这种场景就不要造这个类
+  - **仓储：接口是领域概念，实现是技术细节（实测工程两种做法）**
+    - Spring Data 形态：OrderRepository extends JpaRepository，聚合直接是 @Entity
+      - 快，代价是聚合带上了 JPA 注解（实测工程订单模块就这么做）
+    - 端口适配器形态：PaymentRepository 是纯接口，JpaPaymentRepository 做转换
+      - 聚合完全干净；代价是多一组 PO 与转换代码
+      - 实测 E14 的 ArchUnit 规则证明 payment.internal 对 Spring/JPA 零依赖
+  - 仓储实现的两个经典坑（共识，08 图已详述，这里只列索引）
+    - 聚合保存是整存整取，20 个订单行不要每次全删全插：做 Diff 追踪
+    - 列表分页查询别走聚合装配：读路径绕开领域模型（CQRS，第十章）
+
+- 五、用 Spring Modulith 把边界焊死（实测）
+  - 入口只有一个对象：`ApplicationModules.of(启动类.class)`（实测 E1）
+    - 实测 E1：自动识别出 4 个模块，能打印每个模块的 Bean 清单
+    - 打印里 `+` 是 API 包公开 Bean，`o` 是 internal 的内部 Bean
+    - verify() 一次性校验全部规则，违规就抛 `Violations` 异常
+  - **规则 1：模块间不能有循环依赖（实测 E3）**
+    - 实测报错原文：`Cycle detected: Slice inventory -> Slice order -> Slice inventory`
+    - 循环依赖在代码编译期看不出来，这是这套校验最大的价值
+  - **规则 2：只能访问别的模块的 API 包（实测 E2）**
+    - 实测报错原文：`Module 'order' depends on non-exposed type ... within module 'inventory'!`
+    - **就算对方类是 public 的，只要在 internal 包里照样被拒**
+    - **Java 编译器管不了这件事，Modulith 用字节码分析补上**
+  - 规则 3：白名单依赖（实测 E5）
+    - `@ApplicationModule(allowedDependencies = "inventory")` 写在 package-info.java
+    - 实测报错原文：depends on module 'notification' ... Allowed targets: inventory
+    - 立规矩的成本很低，防止依赖面悄悄扩散
+  - **命名接口：比基包更细的暴露粒度（实测 E4）**
+    - `@NamedInterface("spi")` 标在 package-info.java 上，只暴露指定包
+    - 实测 E4：模块模型里显示 spi 接口只含 PricingApi 一个类型
+    - 白名单可以精确到 `allowedDependencies = "order :: spi"`（文档）
+    - 排除包：ApplicationModules.of(启动类, Predicates.resideInAPackage(...))（文档）
+  - **校验放进测试，违规在 CI 就挂掉（实测与共识）**
+    - 实测 E1–E5：五个场景都是普通 JUnit 测试，mvn test 即可执行
+    - 实测 E6：不想抛异常就用 detectViolations()，返回 Violations 对象自己处理
+      - 可 filter 跳过特例，再 throwIfPresent()
+    - 共识：架构规则不进 CI 就等于没有
+  - 存量代码的过渡手段（文档）
+    - `@ApplicationModule(type = OPEN)` 把模块设为开放：暂时放行对内部的访问
+    - 文档明确说这是给遗留代码渐进迁移用的，新代码不要用
+  - 两个相关的生产特性（文档，本机未验证）
+    - ApplicationModuleInitializer：启动时按模块依赖顺序执行初始化
+    - starter-insight：把模块结构暴露成 actuator 端点并接入链路追踪
+
+- 六、模块间通信：事件与事件发布登记表（实测）
+  - **推荐姿势：发布事件而不是直接调别的模块的 Bean（文档）**
+    - 发布方不知道谁在听；新增下游零改动；模块级测试也变得可行（第七章）
+    - 实测工程：order 发 OrderPlaced，notification 只 import 这个事件类型
+  - **@ApplicationModuleListener = 异步 + 独立事务 + 事务提交后执行（实测）**
+    - 实测 E18：即使不开 @EnableAsync，它也跑在 task-2 线程（Modulith 自己启用了异步）
+    - 普通 @EventListener 是同步的，跑在发布线程（实测 main 线程）
+    - 两者收事件的时机不同：普通监听器在事务提交前就能收到
+    - 等价展开（文档）：@Async + @Transactional(REQUIRES_NEW) + @TransactionalEventListener
+  - 事件发布登记表：把“事件已发、监听器没跑完”变成可恢复的记录
+    - 开启方式：加 spring-modulith-starter-jdbc（或 -jpa 等）+ 建表脚本
+    - 实测：配 `spring.modulith.events.jdbc.schema-initialization.enabled=true` 自动建表
+    - 实测表 EVENT_PUBLICATION 的六列（实测 H2 建表输出）
+      - ID、COMPLETION_DATE、EVENT_TYPE、LISTENER_ID、PUBLICATION_DATE、SERIALIZED_EVENT
+      - 事件按每个监听器一行登记，序列化成 JSON 存在 SERIALIZED_EVENT 里
+  - **关键保证 1：监听器失败不回滚主事务（实测 E8）**
+    - 实测 E8：监听器抛异常，订单照常入库，登记表留一条 COMPLETION_DATE=null
+    - 这是“下单必须成功、通知可以晚点”的正确语义
+  - **关键保证 2：失败的事件可重投（实测 E8、E8b）**
+    - 配 `spring.modulith.events.republish-outstanding-events-on-restart=true`：重启自动重投
+    - 实测 E8：第二次启动监听器执行成功，完成时间补上（事务型监听器共收到 2 次）
+    - 实测 E8b：不开开关就保持未完成，手动调 IncompleteEventPublications 补投
+    - 普通 @EventListener 不会被重投：只有事务型监听器受登记表保护（实测 E8）
+  - **最大的坑：在事务外发事件（实测 E9、E9b）**
+    - 实测 E9：事务外 publishEvent，事务型监听器收到 0 次（它等的是“提交后”）
+    - 但登记表已经记了一条，E9b 实测重启后这条被延迟投递了
+    - 结论：事件发布必须写在事务方法里，事务外发布等于延迟炸弹
+  - 完成记录的三种清理模式（实测 E10）
+    - UPDATE（默认）：完成后留在表里，必须定期清理，否则表无限涨（实测 2 行留存）
+    - DELETE：完成即删，实测表里 0 行，省心但丢失审计痕迹
+    - ARCHIVE：完成时搬进 EVENT_PUBLICATION_ARCHIVE（实测自动建表并存 2 行）
+  - 事件外发到消息队列（文档）
+    - 事件类标 `@Externalized("topic-name")`，加 events-kafka / -amqp 依赖
+    - 路由键支持 SpEL：`@Externalized("order-events::#{#this.orderId()}")`
+    - 模块化单体将来拆微服务时，这套外发机制就是平滑迁移的通道
+
+- 七、测试策略（实测）
+  - **@ApplicationModuleTest：只启动被测模块的集成测试（实测 E11）**
+    - 测试类放在模块包里，实测容器里只有订单模块自己的 Bean
+    - 实测 E11：InventoryManagement 不在容器里，想依赖都依赖不了
+    - 主包里的公共配置（启动类、异步配置）仍会被加载（实测可见）
+    - 启动日志实测输出：Re-configuring auto-configuration and entity scan packages...
+  - BootstrapMode 三档（文档）
+    - STANDALONE（默认）：只启动本模块
+    - DIRECT_DEPENDENCIES：加上直接依赖的模块
+    - ALL_DEPENDENCIES：整棵依赖树
+    - 跨模块的 Bean 用 @MockitoBean 模拟；模拟得太多说明耦合过重，考虑改事件
+  - Scenario API：写异步事件链路的集成测试（实测 E12）
+    - 实测写法（Scenario 链式三步）
+      - scenario.stimulate(() -> 下单)
+      - .andWaitForEventOfType(OrderPlaced.class).matching(条件)
+      - .toArriveAndVerify(断言)
+    - 等待、超时、事务都由框架处理，不自己写 sleep
+    - 状态型断言用 andWaitForStateChange(...).andVerify(...)（文档）
+  - PublishedEvents：直接断言“发过什么事件”（实测 E13）
+    - 测试方法注入 PublishedEvents 后按类型与条件断言
+      - ofType(OrderPlaced.class).matching(OrderPlaced::orderId, id)
+  - **分层测试金字塔（共识，实测工程全部落地）**
+    - 聚合与值对象：纯 JUnit 单测，不起 Spring（实测 E15、E16 毫秒级完成）
+    - 仓储与事件：@DataJpaTest + @RecordApplicationEvents（实测 E24）
+    - 模块用例：@ApplicationModuleTest + Scenario（实测 E12、E13）
+    - 架构规则：ArchUnit + Modulith 校验（第八章），也进测试
+
+- 八、架构守护与文档自动化
+  - **ArchUnit：把架构约定写成会失败的测试（实测 E14）**
+    - 实测规则示例（三段链式）
+      - noClasses().that().resideInAPackage("..payment.internal")
+      - .should().dependOnClassesThat()
+      - .resideInAnyPackage("jakarta.persistence..", "org.springframework..")
+    - **实测 E14：payment.internal 通过（纯领域，零框架依赖）**
+    - 同一规则套在 order.internal 上报 36 处违规（JPA 注解逐条列出）
+      - 这不是 order 写错了，是它选择了 JPA 形态；规则按模块形态分别定义
+  - **实测坑：ClassFileImporter.importPackages 默认连测试类一起分析**
+    - 报告里混进了 OptimisticLockTest 的依赖，加 ImportOption.DoNotIncludeTests 排除
+  - **jMolecules：用注解表达 DDD 概念（文档）**
+    - @Entity/@ValueObject/@AggregateRoot/@DomainEvent 等标记注解
+    - 文档：类路径上有 jMolecules ArchUnit 规则时，Modulith 的 verify() 会自动执行它们
+    - 价值：概念显式化 + 架构校验自动化；BOM 最新 2026.0.0（实测元数据）
+  - **Documenter：模块文档自动生成（实测 E7）**
+    - 实测 E7：三行调用生成 components.puml + 每模块 .puml 与 .adoc 画布
+    - C4 风格组件图（默认）或 UML 风格（DiagramOptions 可切）
+    - 画布里列 Bean、聚合根、发布/监听的事件、配置属性
+    - 共识：放进测试定期跑，文档跟着代码走，不手维护
+  - 生产可观测（文档，本机未验证）
+    - starter-insight：/actuator/modulith 端点 + 模块间调用链路追踪
+    - moments：按小时/天/周等时间流逝发事件的 API，替代自写定时调度
+
+- 九、工具选型与版本对照（2026-12-09，Maven Central 实测元数据）
+  - **Spring Modulith：给 Spring Boot 单体装上模块边界，本图主推（实测 23 个测试全绿）**
+    - 最新 2.2.0；Boot 3.5 用 1.4.x 线（最后版本 1.4.14）
+    - 版本对应关系（实测从 POM 读出）
+      - Modulith 1.1 到 1.4 依次对应 Boot 3.2、3.3、3.4、3.5
+      - Modulith 2.0、2.1、2.2 依次对应 Boot 4.0、4.1、4.2
+    - starter 按持久化选一个：starter-jpa、starter-jdbc（事件登记表用）；测试加 starter-test
+  - **COLA：阿里的应用架构骨架（本机 .m2 缓存里有 4.3.1 与 5.0.0，公司在用）**
+    - cola-components-bom 最新 5.0.0，2024-06 之后未再发版（实测元数据）
+    - 组件：dto、exception、extension-starter、domain-starter、statemachine、ruleengine 等
+    - **与 Modulith 不冲突：职责不同（共识）**
+      - COLA 管模块内部分层：adapter、app、domain、infrastructure
+      - Modulith 管模块之间边界：校验、事件、测试隔离
+  - **ArchUnit：通用架构规则引擎，与 Modulith 互补（实测 E14）**
+    - 最新 1.5.1；Modulith 1.4/2.0/2.1 自带的是 1.4.2（实测 POM），测试里对齐这个版本避免冲突
+    - 实测（javap 签名）：ApplicationModules 的 API 直接使用 ArchUnit 类型，模型构建在其上
+  - jMolecules：DDD 概念注解库，表达意图用（文档 + 实测元数据）
+    - 年历版本，最新 2026.0.0；配合 Modulith 自动触发校验
+  - Axon：完整的 CQRS 与事件溯源框架（实测元数据）
+    - axon-messaging 最新 5.4.3（2026-12，实测元数据）
+    - starter 稳定版最新 4.13.x，5.x 只有 preview（实测元数据）
+    - 共识：只在真的需要事件溯源/最终一致复杂协作时才上；学习与运维成本高
+    - **起步阶段用“聚合事件 + 登记表 + MQ 外发”的组合就够，别直接上 Axon**
+  - MapStruct：对象转换（DTO/PO/领域模型）编译期生成，稳定版 1.6.3（实测元数据）
+  - **选型决策树（共识）**
+    - 单体多模块：Modulith（边界）+ COLA 或自定分层（内部结构）+ MapStruct
+    - 真要事件溯源/上下文间强最终一致：再评估 Axon
+    - 已是多微服务：边界靠服务与契约，Modulith 用在每个服务内部
+
+- 十、落地路线与疑难
+  - **推荐落地顺序（共识，实测工程按此搭建）**
+    - 第 1 步：定统一语言，画出模块清单（哪个域是核心域）
+    - 第 2 步：包结构落地——每模块一个包，内部实现进 internal
+    - **第 3 步：加 Modulith 校验测试进 CI，边界从此不会悄悄烂掉（实测 E1–E6 都是普通测试）**
+    - 第 4 步：核心域写聚合与值对象，业务规则进领域层（实测 E15、E16）
+    - 第 5 步：跨模块联动改事件 + 登记表（实测 E8–E10）
+    - 第 6 步：模块级测试 + ArchUnit + Documenter（实测 E7、E11–E14）
+  - **存量项目怎么迁（共识）**
+    - 先用 verify() 只读分析，看违规清单有多大，别急着拦 CI
+    - 内部互引多的模块用 OPEN 模块过渡（文档），逐步收窄到 API 包
+    - 每周挑一个违规重构掉，配合团队的常规迭代节奏
+  - 疑难 1：聚合保存全量增删，子实体多了性能差（共识，08 图有详解）
+    - 仓储实现里做 Diff；或用带版本的乐观锁 + 精准 upsert
+  - 疑难 2：查询列表要走聚合装配太重（共识）
+    - CQRS：读路径直接 SQL/宽表/ES 返回 VO；写路径才走聚合
+    - 实测工程的 payment 端口适配器形态证明：读模型不需要经过领域层
+  - 疑难 3：对象转换类爆炸（共识）
+    - MapStruct 编译期生成；同一个模块内 DTO 与领域模型允许合并，核心域才严格分层
+  - **疑难 4：跨模块一致性怎么保证（实测结论）**
+    - 单库单体：事件登记表（第六章）就是进程内 Outbox，实测可重投
+    - 拆库或拆服务后：登记表 + @Externalized 外发到 MQ，下游幂等消费
+  - 疑难 5：什么时候该把模块拆成微服务（共识）
+    - 信号：部署节奏冲突、团队边界长期对不上、某模块需要独立扩容
+    - 实测 E7 生成的依赖图就是拆分方案的第一稿
+  - 疑难 6：贫血还是充血的争吵（共识）
+    - 判断标准不是主义而是变化率：规则常变的域充血，稳定的简单表事务脚本
+    - 实测 E15 表明：不变量进聚合后，非法状态在构造期就被消灭
+
+- 核心重点速览（全图总结）
+  - **1. 战略设计先落包结构：模块基包是 API，internal 是内部，一个上下文一个包**
+  - **2. 三条边界规则全自动校验：无环、只碰 API 包、白名单依赖（实测报错原文都在第五章）**
+  - **3. 业务不变量写在聚合根里，值对象不可变，非法状态构造期就消灭（实测 E15、E16）**
+  - **4. 仓储接口是领域的、实现是技术的；纯领域形态零框架依赖可用 ArchUnit 验证（实测 E14）**
+  - **5. 模块间通信默认发事件；@ApplicationModuleListener 异步且不依赖 @EnableAsync（实测 E18）**
+  - **6. 事件发布登记表 = 进程内 Outbox：失败不回滚主事务，重启或手动重投（实测 E8、E8b）**
+  - **7. 事件必须在事务内发布：事务外发布会留下延迟投递的隐患（实测 E9、E9b）**
+  - **8. completion-mode 三种：UPDATE 要定期清理、DELETE 省心、ARCHIVE 留审计（实测 E10）**
+  - **9. 聚合事件挂 @DomainEvents，Spring Data 在 save 时发布并清空（实测 E24）**
+  - **10. @ApplicationModuleTest 只启动被测模块，Scenario 异步测试不用 sleep**
+  - **11. 版本跟着 Boot 走：Boot 3.5 配 Modulith 1.4.x，Boot 4.x 配 2.x（实测 POM 对应表）**
+  - **12. 落地顺序：包结构 → 校验进 CI → 聚合 → 事件 → 测试与文档；存量用 OPEN 模块过渡**
