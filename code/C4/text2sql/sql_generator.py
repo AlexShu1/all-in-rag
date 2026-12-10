@@ -1,18 +1,19 @@
-import os
+import sys
+from pathlib import Path
 from typing import List, Dict, Any
-from langchain_deepseek import ChatDeepSeek
+
+# 本文件在 code/C4/text2sql/ 包内，code/ 需要上溯两级
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from llm_settings import get_chat_llm
+
 from langchain.schema import HumanMessage, SystemMessage
 
 
 class SimpleSQLGenerator:
     """简化的SQL生成器"""
-    
-    def __init__(self, api_key: str = None):
-        self.llm = ChatDeepSeek(
-            model="deepseek-chat",
-            temperature=0,
-            api_key=api_key or os.getenv("DEEPSEEK_API_KEY")
-        )
+
+    def __init__(self):
+        self.llm = get_chat_llm(temperature=0)
     
     def generate_sql(self, user_query: str, knowledge_results: List[Dict[str, Any]]) -> str:
         """生成SQL语句"""

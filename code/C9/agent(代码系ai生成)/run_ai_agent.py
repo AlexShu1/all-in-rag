@@ -5,9 +5,14 @@
 """
 
 import os
-import json
 import sys
-from recipe_ai_agent import KimiRecipeAgent, RecipeKnowledgeGraphBuilder
+import json
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from llm_settings import GLM_API_KEY
+
+from recipe_ai_agent import RecipeAgent, RecipeKnowledgeGraphBuilder
 
 def load_config():
     """加载配置文件"""
@@ -18,25 +23,11 @@ def load_config():
     else:
         print("警告: 未找到config.json配置文件，将使用默认配置")
         return {
-            "kimi": {
-                "api_key": "",
-                "base_url": "https://api.moonshot.cn/v1"
-            },
             "output": {
                 "format": "neo4j",
                 "directory": "./ai_output"
             }
         }
-
-def setup_api_key():
-    """设置API密钥"""
-    api_key = os.getenv('KIMI_API_KEY')
-    if not api_key:
-        api_key = input("请输入Kimi API密钥: ").strip()
-        if not api_key:
-            print("错误: 必须提供API密钥")
-            sys.exit(1)
-    return api_key
 
 def get_recipe_directory():
     """获取菜谱目录"""
@@ -44,11 +35,11 @@ def get_recipe_directory():
         recipe_dir = sys.argv[1]
     else:
         recipe_dir = input("请输入菜谱目录路径: ").strip()
-    
+
     if not os.path.exists(recipe_dir):
         print(f"错误: 目录不存在 - {recipe_dir}")
         sys.exit(1)
-    
+
     return recipe_dir
 
 def test_single_recipe():
@@ -81,15 +72,9 @@ def test_single_recipe():
 """
     
     print("=== 测试单个菜谱解析 ===")
-    
-    # 加载配置
-    config = load_config()
-    api_key = config["kimi"].get("api_key")
-    if not api_key or api_key == "YOUR_KIMI_API_KEY_HERE":
-        api_key = setup_api_key()
-    
+
     try:
-        agent = KimiRecipeAgent(api_key)
+        agent = RecipeAgent()
         recipe_info = agent.extract_recipe_info(test_recipe, "dishes/vegetable_dish/红烧茄子.md")
         
         print(f"测试成功: {recipe_info.name} ({len(recipe_info.ingredients)}个食材, {len(recipe_info.steps)}个步骤)")
@@ -111,31 +96,29 @@ def main():
     
     # 加载配置
     config = load_config()
-    
-    # 设置API密钥
-    api_key = config["kimi"].get("api_key")
-    if not api_key or api_key == "YOUR_KIMI_API_KEY_HERE":
-        api_key = setup_api_key()
-    
+
+    if not GLM_API_KEY:
+        print("错误: 请先在 code/.env 中配置 GLM_KEY")
+        sys.exit(1)
+
     # 获取菜谱目录
     recipe_dir = get_recipe_directory()
-    
+
     # 确认参数
     print(f"\n配置信息:")
-    print(f"- API密钥: {api_key[:8]}...")
     print(f"- 菜谱目录: {recipe_dir}")
     print(f"- 输出格式: {config['output'].get('format', 'neo4j')}")
     print(f"- 输出目录: {config['output'].get('directory', './ai_output')}")
-    
+
     confirm = input("\n确认开始处理? (y/N): ").strip().lower()
     if confirm != 'y':
         print("取消处理")
         return
-    
+
     try:
         # 创建AI agent
         print("\n🤖 初始化AI Agent...")
-        ai_agent = KimiRecipeAgent(api_key, config["kimi"].get("base_url"))
+        ai_agent = RecipeAgent()
         
         # 创建知识图谱构建器
         output_dir = config["output"].get("directory", "./ai_output")
@@ -184,8 +167,8 @@ def show_help():
   python run_ai_agent.py test
   
 环境变量:
-          KIMI_API_KEY - Kimi API密钥
-  
+          GLM_KEY - 智谱GLM API密钥（统一配置在 code/.env）
+
 配置文件:
   config.json - 详细配置选项
   

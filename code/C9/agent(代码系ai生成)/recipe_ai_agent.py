@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-基于Kimi API的智能菜谱解析AI Agent
+基于GLM API的智能菜谱解析AI Agent
 """
 
 import os
+import sys
 import json
 import re
 import time
-from openai import OpenAI
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass, asdict
 import pandas as pd
 import csv
 from datetime import datetime
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from llm_settings import GLM_MODEL, get_openai_client
 
 @dataclass
 class IngredientInfo:
@@ -58,16 +62,12 @@ class RecipeInfo:
         if self.nutrition_info is None:
             self.nutrition_info = {}
 
-class KimiRecipeAgent:
-    """Kimi菜谱解析AI Agent"""
-    
-    def __init__(self, api_key: str, base_url: str = "https://api.moonshot.cn/v1"):
-        self.api_key = api_key
-        self.base_url = base_url
-        self.client = OpenAI(
-            api_key=api_key,
-            base_url=base_url
-        )
+class RecipeAgent:
+    """菜谱解析AI Agent"""
+
+    def __init__(self):
+        # 统一走智谱 GLM，见 code/llm_settings.py
+        self.client = get_openai_client()
         
         # 目录名到分类的映射
         self.directory_category_mapping = {
@@ -100,26 +100,26 @@ class KimiRecipeAgent:
         # 预定义的工具
         self.cooking_tools = ["炒锅", "平底锅", "蒸锅", "刀", "案板", "筷子", "锅铲", "勺子"]
     
-    def call_kimi_api(self, messages: List[Dict], max_retries: int = 3) -> str:
-        """调用Kimi API"""
+    def call_llm_api(self, messages: List[Dict], max_retries: int = 3) -> str:
+        """调用LLM API"""
         for attempt in range(max_retries):
             try:
                 response = self.client.chat.completions.create(
-                    model="kimi-k2-0711-preview",
+                    model=GLM_MODEL,
                     messages=messages,
                     temperature=0.3,
                     max_tokens=2048,
                     stream=False
                 )
-                
+
                 return response.choices[0].message.content
-                    
+
             except Exception as e:
                 print(f"API调用错误 (尝试 {attempt + 1}): {str(e)}")
                 if attempt < max_retries - 1:
                     time.sleep(2 ** attempt)  # 指数退避
-                    
-        raise Exception("Kimi API调用失败")
+
+        raise Exception("GLM API调用失败")
     
     def infer_category_from_path(self, file_path: str) -> str:
         """根据文件路径推断菜谱分类"""
@@ -136,10 +136,11 @@ class KimiRecipeAgent:
         
         # 根据路径推断分类
         inferred_category = self.infer_category_from_path(file_path)
-        
-        # 构建提示词
+
+        # 构建提示词（f-string 表达式内不能出现反斜杠，兜底文案先拼好）
         category_hint = f"，根据文件路径推断此菜谱属于【{inferred_category}】分类" if inferred_category else ""
-        
+        default_category_hint = '菜谱分类（素菜/荤菜/水产/早餐/主食/汤类/甜品/饮料/调料，支持多个分类用逗号分隔，如"早餐,素菜"）'
+
         prompt = f"""
 请分析以下标准化格式的菜谱Markdown文档，提取结构化信息并以JSON格式返回。
 
@@ -166,7 +167,7 @@ class KimiRecipeAgent:
 {{
     "name": "菜谱名称（去掉'的做法'后缀）",
     "difficulty": 1-5的数字（根据★数量：★=1, ★★=2, ★★★=3, ★★★★=4, ★★★★★=5），
-    "category": "{inferred_category if inferred_category else '菜谱分类（素菜/荤菜/水产/早餐/主食/汤类/甜品/饮料/调料，支持多个分类用逗号分隔，如\"早餐,素菜\"）'}",
+    "category": "{inferred_category if inferred_category else default_category_hint}",
     "cuisine_type": "菜系（川菜/粤菜/鲁菜/苏菜/闽菜/浙菜/湘菜/徽菜/东北菜/西北菜/等，如果不明确则为空）",
     "prep_time": "准备时间（从腌制、切菜等步骤推断）",
     "cook_time": "烹饪时间（从炒制、炖煮等步骤推断）", 
@@ -214,7 +215,7 @@ class KimiRecipeAgent:
         ]
         
         try:
-            response = self.call_kimi_api(messages)
+            response = self.call_llm_api(messages)
             
             # 清理响应，确保是有效的JSON
             response = response.strip()
@@ -309,7 +310,7 @@ class KimiRecipeAgent:
 class RecipeKnowledgeGraphBuilder:
     """菜谱知识图谱构建器 - 支持分批保存和断点续传"""
     
-    def __init__(self, ai_agent: KimiRecipeAgent, output_dir: str = "./ai_output", batch_size: int = 20):
+    def __init__(self, ai_agent: RecipeAgent, output_dir: str = "./ai_output", batch_size: int = 20):
         self.ai_agent = ai_agent
         self.concepts = []
         self.relationships = []
@@ -1301,23 +1302,20 @@ def main():
     
     parser = argparse.ArgumentParser(description='使用AI智能解析菜谱生成知识图谱')
     parser.add_argument('recipe_dir', help='菜谱目录路径')
-    parser.add_argument('-k', '--api-key', required=True, help='Kimi API密钥')
     parser.add_argument('-o', '--output', default='./ai_output', help='输出目录路径')
-    parser.add_argument('--format', choices=['csv', 'neo4j'], default='neo4j', 
+    parser.add_argument('--format', choices=['csv', 'neo4j'], default='neo4j',
                        help='输出格式 (csv 或 neo4j)')
-    parser.add_argument('--base-url', default='https://api.moonshot.cn/v1', 
-                       help='Kimi API基础URL')
-    
+
     args = parser.parse_args()
-    
+
     # 检查输入目录
     if not os.path.exists(args.recipe_dir):
         print(f"错误: 菜谱目录不存在 - {args.recipe_dir}")
         return
-    
+
     # 创建AI agent
-    print("初始化Kimi AI Agent...")
-    ai_agent = KimiRecipeAgent(args.api_key, args.base_url)
+    print("初始化菜谱解析AI Agent...")
+    ai_agent = RecipeAgent()
     
     # 创建知识图谱构建器
     builder = RecipeKnowledgeGraphBuilder(ai_agent, args.output)
@@ -1340,8 +1338,8 @@ if __name__ == "__main__":
     # 测试用例
     if len(os.sys.argv) == 1:
         print("AI菜谱解析器测试模式")
-        print("请提供Kimi API密钥和菜谱目录路径")
+        print("请先在 code/.env 中配置 GLM_KEY，然后提供菜谱目录路径")
         print("使用方法:")
-        print("python recipe_ai_agent.py /path/to/recipes -k YOUR_API_KEY")
+        print("python recipe_ai_agent.py /path/to/recipes")
     else:
-        main() 
+        main()

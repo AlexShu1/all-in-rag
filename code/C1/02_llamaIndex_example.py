@@ -1,19 +1,17 @@
 import os
+import sys
+from pathlib import Path
+
 os.environ['HF_ENDPOINT']='https://hf-mirror.com'
-from dotenv import load_dotenv
-from llama_index.core import VectorStoreIndex, SimpleDirectoryReader, Settings 
-from llama_index.llms.openai_like import OpenAILike
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import get_llamaindex_llm
+
+from llama_index.core import VectorStoreIndex, SimpleDirectoryReader, Settings
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
 
-load_dotenv()
-
-# 使用智谱 GLM 官方 API（OpenAI 兼容接口）
-Settings.llm = OpenAILike(
-    model="glm-5.3-flash",
-    api_key=os.getenv("GLM_KEY"),
-    api_base="https://open.bigmodel.cn/api/paas/v4",
-    is_chat_model=True
-)
+# 统一走智谱 GLM，见 code/llm_settings.py
+Settings.llm = get_llamaindex_llm()
 
 # 注意：llama_index 默认缓存目录是 ~/Library/Caches/llama_index，
 # 指定 cache_folder 复用 huggingface 通用缓存，避免重复下载模型

@@ -1,5 +1,10 @@
 import os
-from langchain_deepseek import ChatDeepSeek 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import get_chat_llm
+
 from langchain_community.document_loaders import BiliBiliLoader
 from langchain.chains.query_constructor.base import AttributeInfo
 from langchain.retrievers.self_query.base import SelfQueryRetriever
@@ -72,11 +77,7 @@ metadata_field_info = [
 ]
 
 # 4. 创建自查询检索器
-llm = ChatDeepSeek(
-    model="deepseek-chat", 
-    temperature=0, 
-    api_key=os.getenv("DEEPSEEK_API_KEY")
-    )
+llm = get_chat_llm(temperature=0)
 
 retriever = SelfQueryRetriever.from_llm(
     llm=llm,

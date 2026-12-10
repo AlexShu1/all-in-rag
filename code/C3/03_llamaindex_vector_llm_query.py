@@ -1,19 +1,15 @@
 import os
+import sys
+from pathlib import Path
 
-from dotenv import load_dotenv
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import get_llamaindex_llm
+
 from llama_index.core import Settings, StorageContext, load_index_from_storage
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-from llama_index.llms.openai_like import OpenAILike
 
-load_dotenv()
-
-# 1. 配置 LLM（智谱 GLM OpenAI 兼容接口）与嵌入模型
-Settings.llm = OpenAILike(
-    model="glm-5.3-flash",
-    api_key=os.getenv("GLM_KEY"),
-    api_base="https://open.bigmodel.cn/api/paas/v4",
-    is_chat_model=True,
-)
+# 1. 配置 LLM（统一走智谱 GLM，见 code/llm_settings.py）与嵌入模型
+Settings.llm = get_llamaindex_llm()
 Settings.embed_model = HuggingFaceEmbedding(
     "BAAI/bge-small-zh-v1.5",
     cache_folder=os.path.expanduser("~/.cache/huggingface/hub"),

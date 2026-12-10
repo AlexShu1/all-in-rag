@@ -1,16 +1,16 @@
-from openai import OpenAI
-import os
+import sys
+from pathlib import Path
 
-# 初始化 OpenAI 客户端
-client = OpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
-    base_url="https://api.deepseek.com",
-)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import get_openai_client, GLM_MODEL
+
+# 初始化 OpenAI 兼容客户端（智谱 GLM）
+client = get_openai_client()
 
 # 定义一个函数，用于发送消息并获取模型的响应
 def send_messages(messages, tools=None):
     response = client.chat.completions.create(
-        model="deepseek-chat",
+        model=GLM_MODEL,
         messages=messages,
         tools=tools,
         tool_choice="auto",  # 让模型自主决定是否调用工具

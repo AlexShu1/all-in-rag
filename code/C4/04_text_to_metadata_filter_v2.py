@@ -1,8 +1,12 @@
 import os
-from langchain_deepseek import ChatDeepSeek 
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import get_openai_client, GLM_MODEL
+
 from langchain_community.document_loaders import BiliBiliLoader
 from langchain.chains.query_constructor.base import AttributeInfo
-from openai import OpenAI
 from langchain_community.vectorstores import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 import logging
@@ -72,10 +76,7 @@ metadata_field_info = [
 ]
 
 # 4. 初始化LLM客户端
-client = OpenAI(
-    base_url="https://api.deepseek.com",
-    api_key=os.getenv("DEEPSEEK_API_KEY")
-)
+client = get_openai_client()
 
 # 5. 获取所有文档用于排序
 all_documents = vectorstore.similarity_search("", k=len(bili)) 
@@ -106,7 +107,7 @@ for query in queries:
 JSON指令:"""
     
     response = client.chat.completions.create(
-        model="deepseek-chat",
+        model=GLM_MODEL,
         messages=[
             {"role": "user", "content": prompt}
         ],

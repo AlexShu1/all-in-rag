@@ -2,15 +2,15 @@
 RAG系统主程序
 """
 
-import os
 import sys
 import logging
 from pathlib import Path
 
 # 添加模块路径
 sys.path.append(str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dotenv import load_dotenv
+from llm_settings import GLM_API_KEY
 from config import DEFAULT_CONFIG, RAGConfig
 from rag_modules import (
     DataPreparationModule,
@@ -18,9 +18,6 @@ from rag_modules import (
     RetrievalOptimizationModule,
     GenerationIntegrationModule
 )
-
-# 加载环境变量
-load_dotenv()
 
 # 配置日志
 logging.basicConfig(
@@ -50,8 +47,8 @@ class RecipeRAGSystem:
             raise FileNotFoundError(f"数据路径不存在: {self.config.data_path}")
 
         # 检查API密钥
-        if not os.getenv("MOONSHOT_API_KEY"):
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
+        if not GLM_API_KEY:
+            raise ValueError("请在 code/.env 中配置 GLM_KEY")
     
     def initialize_system(self):
         """初始化所有模块"""

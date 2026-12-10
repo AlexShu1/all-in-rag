@@ -8,8 +8,9 @@
 # 1. 安装依赖
 pip install -r requirements.txt
 
-# 2. 设置API密钥
-export OPENAI_API_KEY="sk-..."
+# 2. 设置API密钥（智谱GLM，统一配置见 code/llm_settings.py）
+#    在 code/.env 中配置 GLM_KEY，或在 shell 中 export GLM_KEY="..."
+export GLM_KEY="..."
 export TAVILY_API_KEY="..."  # 可选，用于web搜索
 
 # 3. 运行演示

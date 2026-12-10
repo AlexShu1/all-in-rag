@@ -12,18 +12,22 @@ Agentic RAG 完整演示脚本
     python demo.py
 
 前置条件：
-    export OPENAI_API_KEY="your-key"
+    在 code/.env 中配置 GLM_KEY（智谱API密钥，见 code/llm_settings.py）
     export TAVILY_API_KEY="your-key"  # 可选，用于web搜索
 """
 
 import sys
 import os
 import json
+from pathlib import Path
 
 # 添加当前目录到路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from langchain_openai import ChatOpenAI
+# code/ 目录加入路径，导入统一 LLM 配置
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from llm_settings import get_chat_llm, GLM_API_KEY
+
 from agent import AgenticRAG
 from tools import VectorSearchTool, web_search_tool, build_knowledge_base
 
@@ -167,12 +171,11 @@ def main():
     print("\n📦 初始化组件...")
 
     # 检查API密钥
-    if not os.environ.get("OPENAI_API_KEY"):
-        print("❌ 请设置 OPENAI_API_KEY 环境变量")
-        print("   export OPENAI_API_KEY='sk-...'")
+    if not GLM_API_KEY:
+        print("❌ 请在 code/.env 中配置 GLM_KEY")
         sys.exit(1)
 
-    llm = ChatOpenAI(model="gpt-4o", temperature=0)
+    llm = get_chat_llm(temperature=0)
 
     # 构建知识库
     print("  构建向量知识库...")

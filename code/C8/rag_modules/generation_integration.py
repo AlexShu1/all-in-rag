@@ -2,12 +2,17 @@
 生成集成模块
 """
 
-import os
+import sys
 import logging
+from pathlib import Path
 from typing import List
 
+# rag_modules 在 code/C8/ 下，code/ 需要上溯两级
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from llm_settings import GLM_API_KEY, GLM_BASE_URL
+
 from langchain_core.prompts import ChatPromptTemplate, PromptTemplate
-from langchain_community.chat_models.moonshot import MoonshotChat
+from langchain_openai import ChatOpenAI
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
@@ -16,11 +21,11 @@ logger = logging.getLogger(__name__)
 
 class GenerationIntegrationModule:
     """生成集成模块 - 负责LLM集成和回答生成"""
-    
-    def __init__(self, model_name: str = "kimi-k2-0711-preview", temperature: float = 0.1, max_tokens: int = 2048):
+
+    def __init__(self, model_name: str = "glm-5.3-flash", temperature: float = 0.1, max_tokens: int = 2048):
         """
         初始化生成集成模块
-        
+
         Args:
             model_name: 模型名称
             temperature: 生成温度
@@ -31,22 +36,22 @@ class GenerationIntegrationModule:
         self.max_tokens = max_tokens
         self.llm = None
         self.setup_llm()
-    
+
     def setup_llm(self):
         """初始化大语言模型"""
         logger.info(f"正在初始化LLM: {self.model_name}")
 
-        api_key = os.getenv("MOONSHOT_API_KEY")
-        if not api_key:
-            raise ValueError("请设置 MOONSHOT_API_KEY 环境变量")
+        if not GLM_API_KEY:
+            raise ValueError("请在 code/.env 中配置 GLM_KEY")
 
-        self.llm = MoonshotChat(
+        self.llm = ChatOpenAI(
             model=self.model_name,
             temperature=self.temperature,
             max_tokens=self.max_tokens,
-            moonshot_api_key=api_key
+            api_key=GLM_API_KEY,
+            base_url=GLM_BASE_URL,
         )
-        
+
         logger.info("LLM初始化完成")
     
     def generate_basic_answer(self, query: str, context_docs: List[Document]) -> str:

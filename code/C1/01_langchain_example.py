@@ -1,16 +1,19 @@
 import os
+import sys
+from pathlib import Path
+
 # hugging face镜像设置，如果国内环境无法使用启用该设置
 os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
-from dotenv import load_dotenv
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import get_chat_llm
+
 from langchain_community.document_loaders import UnstructuredMarkdownLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
-from langchain_openai import ChatOpenAI
-
-load_dotenv()
 
 markdown_path = "../../data/C1/markdown/easy-rl-chapter1.md"
 
@@ -46,16 +49,8 @@ prompt = ChatPromptTemplate.from_template("""请根据下面提供的上下文�
 回答:"""
                                           )
 
-# 配置大语言模型
-
-# 使用智谱 GLM 官方 API（OpenAI 兼容接口）
-llm = ChatOpenAI(
-    model="glm-5.3-flash",
-    temperature=0.7,
-    max_tokens=4096,
-    api_key=os.getenv("GLM_KEY"),
-    base_url="https://open.bigmodel.cn/api/paas/v4"
-)
+# 配置大语言模型（统一走智谱 GLM，见 code/llm_settings.py）
+llm = get_chat_llm()
 
 # 用户查询
 question = "文中举了哪些例子？"

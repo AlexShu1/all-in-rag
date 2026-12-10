@@ -9,7 +9,12 @@ import json
 import sys
 import argparse
 from datetime import datetime
-from recipe_ai_agent import KimiRecipeAgent, RecipeKnowledgeGraphBuilder
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from llm_settings import GLM_API_KEY
+
+from recipe_ai_agent import RecipeAgent, RecipeKnowledgeGraphBuilder
 
 def load_config():
     """加载配置文件"""
@@ -95,14 +100,13 @@ def clean_batches(output_dir: str):
 def merge_batches(output_dir: str):
     """手动合并所有批次数据"""
     config = load_config()
-    api_key = config["kimi"].get("api_key")
-    
-    if not api_key:
-        print("❌ 未找到API密钥配置")
+
+    if not GLM_API_KEY:
+        print("❌ 请先在 code/.env 中配置 GLM_KEY")
         return
-    
+
     try:
-        ai_agent = KimiRecipeAgent(api_key)
+        ai_agent = RecipeAgent()
         builder = RecipeKnowledgeGraphBuilder(ai_agent, output_dir)
         
         print("合并批次数据...")
@@ -124,14 +128,13 @@ def merge_batches(output_dir: str):
 def continue_processing(recipe_dir: str, output_dir: str):
     """继续处理中断的任务"""
     config = load_config()
-    api_key = config["kimi"].get("api_key")
-    
-    if not api_key:
-        print("❌ 未找到API密钥配置")
+
+    if not GLM_API_KEY:
+        print("❌ 请先在 code/.env 中配置 GLM_KEY")
         return
-    
+
     try:
-        ai_agent = KimiRecipeAgent(api_key)
+        ai_agent = RecipeAgent()
         batch_size = config.get("processing", {}).get("batch_size", 20)
         builder = RecipeKnowledgeGraphBuilder(ai_agent, output_dir, batch_size)
         

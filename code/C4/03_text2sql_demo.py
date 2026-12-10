@@ -1,9 +1,13 @@
 import os
 import sys
 import sqlite3
+from pathlib import Path
 
 # 添加text2sql模块路径
 sys.path.append(os.path.join(os.path.dirname(__file__), 'text2sql'))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from llm_settings import GLM_API_KEY
 
 from text2sql.text2sql_agent import SimpleText2SQLAgent
 
@@ -11,20 +15,19 @@ from text2sql.text2sql_agent import SimpleText2SQLAgent
 def setup_demo():
     """设置演示环境"""
     print("=== Text2SQL框架演示 ===\n")
-    
+
     # 检查API密钥
-    api_key = os.getenv("DEEPSEEK_API_KEY")
-    if not api_key:
-        print("先设置DEEPSEEK_API_KEY环境变量")
+    if not GLM_API_KEY:
+        print("先在 code/.env 中配置 GLM_KEY")
         return None
-    
+
     # 创建演示数据库
     print("创建演示数据库...")
     db_path = create_demo_database()
-    
+
     # 初始化Text2SQL代理
     print("初始化Text2SQL代理...")
-    agent = SimpleText2SQLAgent(api_key=api_key)
+    agent = SimpleText2SQLAgent()
     
     # 连接数据库
     print("连接数据库...")

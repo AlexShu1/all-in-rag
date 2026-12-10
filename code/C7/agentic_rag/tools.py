@@ -88,7 +88,6 @@ web_search_tool = TavilySearchResults(
 # ============================================================
 def build_knowledge_base(
     documents: List[str],
-    embedding_model_name: str = "text-embedding-3-small",
     collection_name: str = "agentic_rag_demo",
     persist_directory: Optional[str] = None,
     chunk_size: int = 300,
@@ -99,7 +98,6 @@ def build_knowledge_base(
 
     Args:
         documents: 文档文本列表
-        embedding_model_name: OpenAI embedding 模型名称
         collection_name: Chroma 集合名称
         persist_directory: 持久化目录（None则使用内存模式）
         chunk_size: 分块大小
@@ -109,6 +107,7 @@ def build_knowledge_base(
         Chroma 向量存储实例
     """
     from langchain_openai import OpenAIEmbeddings
+    from llm_settings import GLM_API_KEY, GLM_BASE_URL
     from langchain.text_splitter import RecursiveCharacterTextSplitter
     from langchain_core.documents import Document
 
@@ -121,7 +120,12 @@ def build_knowledge_base(
     docs = [Document(page_content=text) for text in documents]
     chunks = text_splitter.split_documents(docs)
 
-    embeddings = OpenAIEmbeddings(model=embedding_model_name)
+    # 智谱 OpenAI 兼容 embedding，与 LLM 共用同一套密钥
+    embeddings = OpenAIEmbeddings(
+        model="embedding-3",
+        api_key=GLM_API_KEY,
+        base_url=GLM_BASE_URL,
+    )
 
     vectorstore = Chroma.from_documents(
         documents=chunks,

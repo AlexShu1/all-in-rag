@@ -1,9 +1,9 @@
 # AI菜谱知识图谱生成器
-## 基于Kimi大模型的智能菜谱解析系统
+## 基于GLM大模型的智能菜谱解析系统
 
 ### 🌟 新功能特性
 
-- **🤖 AI智能解析**: 使用Kimi大模型准确提取菜谱信息
+- **🤖 AI智能解析**: 使用GLM大模型准确提取菜谱信息
 - **📊 结构化输出**: 自动生成标准化的知识图谱数据
 - **🔄 批量处理**: 支持大规模菜谱目录的批量转换
 - **💾 多格式导出**: 支持Neo4j和CSV两种输出格式
@@ -21,18 +21,10 @@ pip install -r requirements.txt
 
 #### 2. 配置API密钥
 
-方法一：设置环境变量
-```bash
-export KIMI_API_KEY="your_api_key_here"
-```
+LLM 密钥统一配置在 code/.env（GLM_KEY，智谱API密钥，见 code/llm_settings.py），也可在 shell 中 export：
 
-方法二：编辑config.json
-```json
-{
-  "kimi": {
-    "api_key": "your_api_key_here"
-  }
-}
+```bash
+export GLM_KEY="your_api_key_here"
 ```
 
 #### 3. 测试AI解析功能
@@ -202,15 +194,10 @@ ORDER BY matches DESC
 
 #### config.json详细配置
 
+LLM 密钥与模型统一在 code/.env（GLM_KEY）与 code/llm_settings.py，config.json 不再包含 LLM 配置：
+
 ```json
 {
-  "deepseek": {
-    "api_key": "your_api_key",
-    "base_url": "https://api.deepseek.com",
-    "model": "deepseek-chat",
-    "max_retries": 3,
-    "timeout": 30
-  },
   "processing": {
     "batch_size": 10,
     "delay_between_requests": 1,
@@ -387,11 +374,11 @@ python run_ai_agent.py test
 #### 添加新的AI模型
 
 ```python
-class CustomAIAgent(DeepSeekRecipeAgent):
-    def __init__(self, api_key, model_name="custom-model"):
-        super().__init__(api_key)
+class CustomAIAgent(RecipeAgent):
+    def __init__(self, model_name="custom-model"):
+        super().__init__()
         self.model_name = model_name
-    
+
     def call_custom_api(self, messages):
         # 实现您的自定义AI调用逻辑
         pass
