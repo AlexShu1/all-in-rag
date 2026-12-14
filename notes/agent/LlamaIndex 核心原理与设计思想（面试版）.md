@@ -1,0 +1,157 @@
+# LlamaIndex 核心原理与设计思想（面试版）
+
+> 来源：LlamaIndex 官方文档与 Workflows 1.0 发布公告 + PyPI 版本核对（llama-index 0.14.26，2026-12-11） https://www.llamaindex.ai/blog/announcing-workflows-1-0-a-lightweight-framework-for-agentic-systems
+
+- 零、怎么用这张图
+  - 定位：LlamaIndex 本体——RAG 抽象体系、数据摄取、检索管道、Workflow 与面试难点
+    - 场景选型与常用库对照：看《Agent 与 RAG 开发常用 Python 库》图
+  - 版本口径（PyPI 核对，2026-12-11）
+    - llama-index 0.14.26（聚合包）；0.10 起拆成 llama-index-core 加海量集成小包
+    - **Workflows 1.0：官方定位是“轻量的事件驱动 Agent 框架”（文档）**
+  - 口径标签：文档（官方文档与公告）、共识（社区通行理解）、你的实测（代码在用 llama-index）
+  - 面试防坑：把“Index、Retriever、QueryEngine、Workflow”四个词的职责边界讲清楚，就赢了一半
+  - 延伸阅读
+    - [Workflows 1.0 发布公告](https://www.llamaindex.ai/blog/announcing-workflows-1-0-a-lightweight-framework-for-agentic-systems)
+    - [LlamaIndex 文档](https://docs.llamaindex.ai/)
+    - [PyPI](https://pypi.org/project/llama-index/)
+
+- 一、定位与设计思想
+  - LlamaIndex 是什么（文档）
+    - 数据框架（Data Framework）：把私有数据接进 LLM 的 RAG 优先框架
+    - 官方口号：context augmentation——给模型补上下文，不只是聊天
+  - 设计思想一：数据接入优先
+    - LlamaHub 数据连接器生态：文档、数据库、API 一律读成 Document
+    - 对比 langchain：langchain 从链出发，llama-index 从数据出发（共识）
+  - 设计思想二：索引抽象
+    - 数据一次性组织成 Index，之后多种检索方式复用（向量、摘要、关键词）
+    - **Index 是“数据的组织形态”，不是某个具体库**
+  - 设计思想三：分层职责
+    - 读（Reader）、切（Transforms）、存（Stores）、取（Retriever）、合（Synthesizer）各司其职
+    - QueryEngine 只是 Retriever 加 Synthesizer 的组合件（第二章展开）
+  - 设计思想四：从管道到事件（2025 年的关键演进）
+    - 传统 QueryEngine 是线性 DAG：取回即合成
+    - **Workflows 1.0 转向事件驱动架构：@step 消费与发出事件，天然支持循环与分支（文档）**
+  - 设计思想五：默认值友好
+    - Settings 全局默认（llm、embed_model、node_parser），一行配置全链路生效（文档）
+  - 面试金句：langchain 解决“怎么编排”，llama-index 解决“数据怎么进来、怎么组织”
+
+- 二、核心抽象与职责边界（面试重点）
+  - Document 与 Node
+    - Document：一份原始数据的容器（文本加元数据）
+    - **Node：Document 切出来的检索单元，携带 parent、prev、next 等关系（文档）**
+  - 数据摄取
+    - TextSplitter：SentenceSplitter 等按句边界切（共识默认）
+    - **IngestionPipeline：把“切分、嵌入、存储”串成管道，docstore 支持增量去重（文档）**
+      - 文档哈希不变就不重算 embedding：更新文档时省钱省时
+  - Index 家族（文档）
+    - **VectorStoreIndex：向量索引，语义检索主力**
+    - SummaryIndex：遍历全部节点（适合全文摘要类任务）
+    - TreeIndex、KeywordTableIndex：层级与关键词两类老索引（了解即可）
+  - **Retriever：从 Index 取 top-k 节点；可链式加节点后处理器**
+  - NodePostprocessor：检索后过滤或重排
+    - SimilarityPostprocessor 按分过滤；reranker 节点做精排（你代码在用窗口检索场景）
+  - ResponseSynthesizer：把节点内容合成答案（文档）
+    - compact：压缩合并上下文一次生成（默认，省 token）
+    - refine：逐节点滚动修订答案（长上下文老方案）
+    - tree_summarize：树状归并总结
+  - **QueryEngine = Retriever + Synthesizer：一次“检索加作答”的封装**
+  - ChatEngine：带会话历史的对话封装（简化场景用；Agent 场景走 Workflow）
+  - 面试难点：Retriever、QueryEngine、ChatEngine 三者边界
+    - Retriever 只取不答；QueryEngine 取完即答；ChatEngine 在多轮对话里答（共识）
+
+- 三、向量检索全链路（RAG 主线）
+  - **五步流水线（文档口径）**
+    - 加载 → 切分 → 嵌入 → 存入 VectorStoreIndex → 查询
+  - 向量库集成：llama-index-vector-stores-* 系列小包（Chroma、Milvus、Qdrant 等）
+    - 你代码的现状（实测）：走 pymilvus 生态
+  - 默认行为（文档）：VectorStoreIndex 默认把向量存进内置简单存储，生产要显式接外部向量库
+  - 检索参数：similarity_top_k；检索后过滤（元数据过滤 syntax 各家不同，共识）
+  - 元数据与嵌入门道
+    - 节点元数据默认也会被嵌入（embed_metadata 开关），影响向量语义（共识）
+    - 常见坑：把无关元数据塞进嵌入文本，检索被噪声带偏
+  - 检索后链路（共识）：top_k → 过滤 → rerank → 合成，每一段都可替换
+  - 句子窗口检索（你代码在用的模式，共识）
+    - 嵌入时用单句，返回时展开前后窗口：精度与上下文兼得
+  - 面试难点：IngestionPipeline 的增量原理
+    - docstore 记录文档哈希；重跑时未变化的文档跳过嵌入（文档）
+
+- 四、Workflow：事件驱动的 Agent 框架
+  - **三要素（文档）**
+    - Workflow 类承载流程；@step 装饰的方法是步骤；Event 是步骤间传递的消息
+  - **生命周期事件：StartEvent 进、StopEvent 出，收到 StopEvent 整个流程结束**
+  - **事件驱动与 DAG 的区别（文档）：步骤由“感兴趣的事件”触发，允许多对多、允许循环**
+    - 自循环迭代、多阶段审批、失败重试都是天然写法
+  - **Context：跨步骤共享状态（文档）**
+    - 存对象、存中间结果；步骤签名里注入 ctx 即可读写
+  - 流式进度：ctx.write_event_to_stream 把自定义进度事件推给前端（文档）
+  - 人机协同（文档）：步骤发 HumanResponseEvent 等待输入，人答完流程继续
+  - 多智能体：AgentWorkflow 把多个 Agent 编成一组，支持工具移交（文档）
+  - 持久化（共识）：workflow 的状态检查点与恢复能力在持续完善，生产慎用早期版本口径
+  - 面试难点：Workflow 与 QueryEngine 怎么选
+    - 单轮检索作答用 QueryEngine；多步决策、要工具、要循环、要人审用 Workflow（文档）
+  - 面试难点：事件驱动相比函数调用链的好处
+  - 组合技巧（共识）：一个 Workflow 的 StopEvent 可作为另一个的 StartEvent
+    - 解耦：步骤只认事件不认彼此；并发：无依赖步骤可并行（共识）
+
+- 五、工具与 Agent 能力
+  - **FunctionTool：把任意 Python 函数包成模型可调的工具（文档）**
+  - QueryEngineTool：把一个 QueryEngine 暴露成工具（Agent 检索的桥梁）
+  - ReActAgent 与 FunctionCallingAgent 两种执行风格（文档）
+    - ReAct 用文本协议推理；FunctionCalling 用模型原生工具调用（优先）
+  - Workflow 写 Agent：事件循环替代 ReAct 循环，每个决策点都是一个 step（共识）
+  - 与 LangGraph 对照（共识）
+    - langgraph：显式状态机，控制流全透明；llama-index Workflow：事件驱动，代码即图
+    - 两者都在解决“循环加持久化”，抽象口味不同
+  - 可观测：instrumentation 钩子接 arize-phoenix、langfuse 等观察每次事件（文档）
+
+- 六、存储体系与生产化
+  - **StorageContext 四件（文档）**
+    - doc_store（原文与节点）、index_store（索引结构）、vector_store（向量）、graph_store
+  - 默认简单存储落在本地目录：生产必须换真实后端（共识）
+  - docstore 的两个用途：摄取去重（第三章）与节点原文回取
+  - 配置注入（文档）：Settings.llm、embed_model、node_parser 三处全局默认
+  - 你代码的现状（实测）：llama_index import 广泛分布在检索与窗口模块
+  - 坑（共识）
+    - 版本 0.x 系 API 变动频繁：升级前先看迁移说明
+    - 集成小包要单独装：llama-index-embeddings-huggingface 这类名字别漏
+
+- 七、面试难点与易错集中营
+  - 高频问答
+    - 四大抽象的职责边界（Node、Index、Retriever、QueryEngine）→ 二章
+    - 三种 ResponseSynthesizer 的差别与默认 → 二章（compact 省 token）
+    - IngestionPipeline 怎么做增量 → 二、三章（docstore 哈希去重）
+    - Workflow 与 QueryEngine 怎么选 → 四章
+    - Workflow 与 LangGraph 怎么比 → 四、五章（事件驱动对状态机）
+    - 句子窗口检索为什么有效 → 三章
+  - 易错点（共识）
+    - **以为 llama-index 包包含一切：0.10 后集成是独立小包，缺包报 ImportError**
+    - 把 Document 直接当 Node 检索：没切分就等于单块大文本
+    - 元数据全量嵌入：无关字段污染向量语义
+    - SummaryIndex 拿来做大规模问答：全遍历成本高，语义检索该用 VectorStoreIndex
+    - Workflow 里写了循环但忘了退出事件：流程挂起不结束
+    - 相似度阈值过滤太狠导致空上下文：阈值要配兜底与重试
+  - 落地建议（共识）：工程目录按 data、storage、index 分层管理
+  - 反向加分题
+    - 用 IngestionPipeline 的 docstore 省下重复嵌入的真实成本账
+    - 一次检索差评的归因：切分、嵌入、top_k、合成四段逐段排查
+    - refine 与 compact 在长文档上的 token 消耗对比
+
+- 八、实践清单
+  - 环境确认：你的 conda env 里 llama-index 0.14.26 已装（PyPI 核对一致）
+  - 最小 RAG：VectorStoreIndex.from_documents 五行跑通，观察默认存储落在哪
+  - 换存储：接 Chroma 或 Milvus，对比 StorageContext 配置差异
+  - 合成模式实验：同一问题分别用 compact 与 refine，比较 token 消耗与答案
+  - 窗口检索：复现你代码里的 SentenceWindow 模式，调窗口大小看效果
+  - Workflow 入门：写三步流程（提取 → 生成 → 校验），加一个自定义进度事件
+  - HITL：在 Workflow 里加 HumanResponseEvent，体验人审后继续
+  - 可观测：接 arize-phoenix 看一次查询的事件 trace
+
+- 核心重点速览（全图总结）
+  - **1. llama-index = RAG 优先的数据框架：数据接入、索引组织是它的主场**
+  - **2. 四大抽象职责：Node 是检索单元、Index 是组织形态、Retriever 只取、QueryEngine 取完即答**
+  - **3. IngestionPipeline 用 docstore 哈希做增量摄取，文档没变不重算 embedding**
+  - **4. 合成三模式：compact 省事、refine 滚动、tree_summarize 归并；默认 compact**
+  - **5. Workflows 1.0 转向事件驱动：@step 消费事件、Context 共享状态、天然支持循环**
+  - **6. Workflow 与 QueryEngine 的分界：多步决策用前者，单轮检索作答用后者**
+  - **7. 工具两件：FunctionTool 包函数，QueryEngineTool 把检索暴露给 Agent**
+  - **8. 0.10 后包结构是 core 加集成小包，缺包 ImportError 是新手第一坑**

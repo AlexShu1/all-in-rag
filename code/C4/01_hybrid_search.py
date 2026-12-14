@@ -1,8 +1,18 @@
 import json
 import os
 import numpy as np
+
+# bge-m3 已完整缓存在本地 HF cache；仓库里的 imgs/.DS_Store 是镜像返回 403 的垃圾文件，
+# 离线模式直接读缓存、跳过联网校验，避免初始化时被它卡死
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
 from pymilvus import connections, MilvusClient, FieldSchema, CollectionSchema, DataType, Collection, AnnSearchRequest, RRFRanker
 from pymilvus.model.hybrid import BGEM3EmbeddingFunction
+
+# RRF（倒数排序融合）
+# 定义：RRF 不关心不同检索系统的原始得分，只关心每个文档在各自结果集中的排名。其思想是：一个文档在不同检索系统中的排名越靠前，它的最终得分就越高。
+# 
+
 
 # 1. 初始化设置
 COLLECTION_NAME = "dragon_hybrid_demo"

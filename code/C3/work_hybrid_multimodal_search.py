@@ -2,6 +2,11 @@ import json
 import os
 from tqdm import tqdm
 import torch
+
+# bge-m3 已完整缓存在本地 HF cache；仓库里的 imgs/.DS_Store 是镜像返回 403 的垃圾文件，
+# 离线模式直接读缓存、跳过联网校验，避免初始化时被它卡死（须在 transformers/pymilvus 导入前设置）
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
 from visual_bge.visual_bge.modeling import Visualized_BGE
 from pymilvus import connections, MilvusClient, FieldSchema, CollectionSchema, DataType, Collection, AnnSearchRequest, RRFRanker
 from pymilvus.model.hybrid import BGEM3EmbeddingFunction

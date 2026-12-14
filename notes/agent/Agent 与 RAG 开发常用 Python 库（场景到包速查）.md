@@ -1,0 +1,224 @@
+# Agent 与 RAG 开发常用 Python 库（场景到包速查）
+
+> 来源：你代码库 import 扫描 + PyPI 逐个核对（2026-12-11，84 个安装名全部存在）+ 各项目官方文档 https://pypi.org/
+
+- 零、怎么用这张图
+  - 先纠正一个习惯：你说的 jar 在 Python 里叫包（库）
+    - 安装：pip install 安装名；使用：import 导入名
+    - **安装名不等于 import 名，装完 import 时别写错**
+      - beautifulsoup4 导入 bs4；pymupdf 导入 fitz
+      - python-dotenv 导入 dotenv；faiss-cpu 导入 faiss
+  - 口径与可信度
+    - 本图 84 个安装名于 2026-12-11 逐个在 PyPI 核对存在（核对缓存共 338 条）
+    - 版本号是当日 PyPI 最新版，只做参考，安装时以 pip 实际解析为准
+    - 标“已在用”的包来自你 code/ 目录的 import 实测扫描
+  - 你已经在用的包（实测扫描结论）
+    - langchain 全家（core、community、text-splitters）、llama-index
+    - pymilvus、transformers、langchain_huggingface、torch、numpy
+    - unstructured 环境已配好（tesseract + poppler + hi_res 模型）
+  - 与已有图的分工
+    - 《Python 企业级开发》图是全行业 120 库速查；这张专攻 Agent/RAG 场景
+    - RAG 流程本身看 chapter1 到 chapter4 的课程脑图；这里只管“用什么包”
+  - 学法建议（可落地）
+    - 先跑通第十二章的最小组合，再按场景逐个加库
+    - 每个库都给了备选项：学会对比着选，不绑定单一生态
+  - 延伸阅读
+    - [PyPI（包检索）](https://pypi.org/)
+    - [LangChain 文档](https://docs.langchain.com/)
+    - [LlamaIndex 文档](https://docs.llamaindex.ai/)
+    - [MCP 协议官网](https://modelcontextprotocol.io/)
+
+- 一、LLM 接入层：先能调到模型
+  - 官方 SDK（每家一个）
+    - openai（3.66.0）：GPT 系官方，也是“事实协议”——大量国产模型兼容它的接口格式
+    - zhipuai（智谱官方 SDK，你的 GLM key 就走这个生态）
+    - anthropic、dashscope（通义）、google-genai：按需各装一个
+  - **国产兼容协议的工程含义：换厂商常常只是改 base_url 与 key，你的 llm_settings 就是这么做的**
+  - 聚合网关
+    - **litellm（1.113.2）：一套 OpenAI 风格接口调 100 多家模型，统一重试与计费口径**
+    - 场景：多厂商切换、做模型路由与降级时用它收敛代码
+  - 本地与私有化推理
+    - transformers（你已在用）：模型加载与推理的通用底座，HuggingFace 生态核心
+    - vllm（0.35.0）：生产级高吞吐推理服务（PagedAttention、连续批处理）
+    - ollama：桌面本地跑开源模型；llama-cpp-python：单机跑 GGUF 量化模型
+  - 场景决策：原型直接官方 SDK；多厂商用 litellm 收敛；私有化 vllm 或 ollama
+  - 坑（共识）
+    - 各家 SDK 大版本变动快：requirements 里锁版本
+    - 流式输出是逐段 delta：要自己拼接；超时与限流必须配重试
+
+- 二、RAG 与 Agent 编排框架（生态主干）
+  - LangChain 全家（你已在用，版本 2026-12-11 核对）
+    - **langchain-core（1.9.4）：抽象基座，LLM、Embedding、VectorStore、Retriever 四大接口在这里**
+    - langchain-community（集成集合，各家向量库与模型的三方适配）
+    - langchain（1.6.0）：常用链与预组装件
+    - langchain-text-splitters（1.2.0）：切分器独立小包，RAG 必用
+    - **langgraph（1.3.2）：把 Agent 编排成状态图，生产 Agent 的主力选择**
+  - LlamaIndex（你已在用）
+    - llama-index（0.14.26）：从 RAG 起家，索引、查询引擎、节点后处理的开箱件最全
+  - 两大框架怎么选（共识）
+    - 学概念、做通用编排：langchain；专做 RAG 要开箱即用：llama-index
+    - 核心抽象高度相似（Document、Embedding、Retriever），学会一个另一个半天上手
+  - 其它值得认识的框架（按场景挑，不必全学）
+    - haystack-ai：管道式，工程约束强，适合团队规范
+    - crewai（1.15.51）：多角色协作 Agent，演示与原型快
+    - autogen-agentchat：微软多智能体对话框架
+    - **openai-agents（0.27.0）：OpenAI 官方 Agents SDK，轻量、原生工具调用**
+    - smolagents：HuggingFace 极简“代码即行动”Agent
+    - pydantic-ai（2.80.0）：类型安全的 Agent，和 pydantic 生态严丝合缝
+    - agno：轻量高性能多模态 Agent；letta：MemGPT 记忆架构的实现
+  - 选型决策树（共识）
+    - 学习期：langchain 或 llama-index 二选一吃透一个
+    - 生产 Agent：langgraph 管状态与流程；模型侧配 openai-agents 也常见
+    - 多角色演示：crewai；极简自研：pydantic-ai 或 smolagents
+
+- 三、Embedding 与 Rerank：语义检索的发动机
+  - Embedding（文本到向量）
+    - **sentence-transformers（6.3.0）：本地跑开源模型的事实标准，BGE/E5/m3e 都用它**
+    - FlagEmbedding（1.4.2）：BGE 官方库，bge-m3 与 bge-reranker 的家
+    - text2vec：中文 Embedding 老牌库
+    - cohere：商用 Embedding 与 Rerank API（多语言）
+  - 你代码的现状（实测）：langchain_huggingface 包着 sentence-transformers 用
+  - Rerank（精排，粗召回后的重排序）
+    - bge-reranker 走 FlagEmbedding 本地推理；商用 API 选 cohere rerank
+    - **流程位置：向量召回 top50 → rerank 精排 top5，精度明显提升（→第四章检索优化图）**
+  - 选型要点（共识）
+    - 中文场景优先 bge 系；看上下文长度（bge-m3 到 8k）与维度（决定库 schema）
+    - **维度定了别轻易换模型：换模型等于全库向量重算**
+  - 坑：embedding 模型与查询侧必须同源，别“入库用 A、查询用 B”
+
+- 四、向量数据库客户端：向量存取与检索
+  - 嵌入式（不起服务，进程内）
+    - **chromadb（1.5.9）：原型与学习期最快，三行代码建库**
+    - faiss-cpu（1.16.1，导入名 faiss）：Meta 的纯索引库，快，但只是库不是服务
+    - lancedb：嵌入式列式向量库，与 pandas 生态顺
+  - 服务型客户端（你的生产路线）
+    - **pymilvus（3.0.4，你已在用）：Milvus 官方客户端**
+    - qdrant-client（1.20.0）：Rust 系，过滤检索体验好
+    - weaviate-client：自带模块化向量化；pgvector：直接复用 PostgreSQL
+  - 选型决策（→企业级向量数据库知识体系图）
+    - 学习/原型：chromadb 或 faiss；生产独立服务：milvus 或 qdrant
+    - 团队已有 PG 且量级不大：pgvector 最省运维
+  - 坑（共识）
+    - 各家过滤语法不同：用 langchain 的 VectorStore 抽象可以隔离差异
+    - faiss 没有持久化服务与权限，生产要自己包一层
+    - 距离度量（cosine 与 L2）入库前想清楚，中途换又是一轮重建
+
+- 五、文档解析与加载：RAG 的原材料入口
+  - 多格式统一解析
+    - **unstructured（0.27.39，你已配好 OCR）：一个入口吃多种格式**
+      - hi_res 模式走版面分析加 OCR，扫描件靠它
+    - markitdown（0.1.10，微软）：多格式转 Markdown，喂 LLM 很友好
+  - PDF 专项三选一
+    - pypdf（7.3.0）：轻量纯 Python，文本型 PDF 够用
+    - pdfplumber（0.11.11）：表格抽取强
+    - pymupdf（2.2，导入名 fitz）：解析快、版面信息全
+  - Office 三件：python-docx（Word）、openpyxl（Excel）、python-pptx（PPT）
+  - 网页：beautifulsoup4（解析 HTML，导入 bs4）、trafilatura（2.4.0，正文智能抽取）
+  - 场景对照（可落地）
+    - 文本型 PDF：pypdf 或 pymupdf；扫描件：unstructured 的 hi_res（走你的 tesseract）
+    - 表格要保结构：pdfplumber 或转 Markdown；网页正文：trafilatura
+  - 坑（共识）
+    - PDF 解析没有银弹：双栏、扫描、表格混排都要单独验证
+    - 解析质量决定 RAG 上限：garbage in, garbage out
+
+- 六、切分与预处理：从原文到 chunk
+  - 框架内切分器（你已在用生态）
+    - langchain-text-splitters：RecursiveCharacterTextSplitter 是默认答案
+    - llama-index 的 node parser：SentenceWindow 这类窗口策略你代码里在用
+  - 独立工具
+    - chonkie（1.7.0）：新一代轻量切分库，语义切分开箱即用
+  - 分词与语言处理
+    - jieba：中文分词老牌；spacy、nltk：英文与语言学管道
+  - 切分思想（→第三章索引构建图）
+    - 固定长度加重叠是基线；按语义边界切更准但更贵
+    - **chunk 大小是检索质量的第一杠杆：先固定一组基线参数再谈优化**
+  - 坑（共识）：切分要看分隔符适应性；中文要确认 token 计数方式（字符还是 token）
+
+- 七、Agent 核心组件：工具、记忆、协议
+  - 工具协议 MCP（2025 年起的事实标准）
+    - **mcp（2.3.0）：Anthropic 开放的模型上下文协议官方 Python SDK**
+    - fastmcp（4.2.8）：几行装饰器把函数发布成 MCP server
+    - 场景：把公司内部 API 做成 MCP 工具，任何支持 MCP 的客户端都能用
+  - **工具调用本体：各家 SDK 原生 function calling（openai、zhipuai 都带）**
+  - 记忆层
+    - mem0ai（2.2.1）：跨会话长期记忆的抽取与检索
+    - letta：MemGPT 式分页记忆架构
+    - langmem：LangChain 系记忆工具
+  - 会话内状态：langgraph 的 state 与 checkpoint（持久化、断点恢复）
+  - 场景决策（共识）
+    - 跨会话记忆：mem0 或自建（向量库存摘要）
+    - 会话内多轮状态：框架自带 state 就够，别过早引入独立记忆库
+
+- 八、评测与可观测：调优之前先有仪表盘
+  - RAG 专项评测
+    - **ragas（0.4.4）：忠实度、答案相关性、上下文召回率等 RAG 指标开箱即用**
+    - deepeval（4.3.7）：把 LLM 评测写成单元测试
+  - 追踪与观测
+    - langsmith（0.16.12）：LangChain 官方追踪与数据集评测（SaaS，国内访问注意）
+    - **langfuse（5.3.0）：开源自托管，trace、数据集、评分三件套**
+    - arize-phoenix（22.3.0）：本地起服务的 tracing 与评测
+    - traceloop-sdk（0.64.0）：OpenLLMetry，OpenTelemetry 自动埋点 LLM 调用
+  - 实验跟踪：mlflow、wandb（训练与实验记录，微调时用）
+  - 场景决策（共识）
+    - 第一步先接 trace（langfuse 或 phoenix）：看见每次调用的输入输出与耗时
+    - 第二步建评测集（ragas 或 deepeval）：改切分、换模型才有对照
+  - 坑：没有评测集的 RAG 调优是玄学；指标分要结合人工抽检
+
+- 九、结构化输出与校验：让 LLM 服从契约
+  - **pydantic（2.14.4）：数据模型与校验的事实标准，Agent 工具参数全靠它**
+  - pydantic-settings：配置管理（环境变量映射到模型字段）
+  - instructor（1.18.0）：给任意 LLM 客户端套一层，输出直接是 pydantic 对象
+  - outlines（1.3.3）：约束解码，从生成层面保证 JSON 合法
+  - jsonschema：通用 schema 校验（非 pydantic 体系时用）
+  - 场景对照（共识）
+    - 模型遵循度好：SDK 原生 JSON mode 加 pydantic 校验就够
+    - 遵循度差的小模型：instructor 重试或 outlines 硬约束
+  - 坑：字段命名用英文并给 description——描述写得越好输出越稳
+
+- 十、Web 服务与界面：把应用跑起来
+  - API 服务
+    - **fastapi（0.165.2）+ uvicorn：LLM 应用 API 的事实标配（异步原生、pydantic 集成）**
+    - SSE 流式响应：fastapi 原生支持，流式输出必学
+  - 对话界面（原型三选一）
+    - chainlit（2.12.0）：为 LLM 对话而生，几行代码出聊天界面
+    - gradio（6.33.0）：ML demo 传统强项；streamlit（1.68.0）：数据面板式界面
+  - **场景决策：对外服务 fastapi；内部演示 chainlit 最快**
+  - 坑：流式接口注意网关缓冲；长任务要异步任务队列（共识）
+
+- 十一、工程支撑件：处处要用的“螺丝钉”
+  - 配置：python-dotenv（导入 dotenv，读 .env）+ pydantic-settings
+  - 网络与韧性
+    - httpx（异步 HTTP）/ requests（同步老将）
+    - **tenacity（9.2.1）：重试装饰器，LLM 调用限流与超时的标配解法**
+  - token 与成本：tiktoken（0.14.0）：OpenAI 系分词计数，预算控制必用
+  - 效率与体验：orjson（快 JSON）、rich（终端输出）、loguru（日志）、tqdm（进度条）
+  - 存储：sqlalchemy（关系库）、redis（缓存与会话状态）
+  - 坑（共识）：LLM API 的失败是常态——重试、超时、退避、降级四件套默认全配
+
+- 十二、最小组合与学习路线（照抄能跑）
+  - 你的现状（实测扫描）：langchain 全家 + llama-index + pymilvus + transformers 系
+  - **学习期最小组合：6 个包跑通全链路**
+    - langchain-core + chromadb + sentence-transformers
+    - zhipuai + fastapi + chainlit
+    - 装好后能完成：文档解析、切分、本地 embedding、向量检索、GLM 回答、网页对话
+  - 进阶组合：langgraph（Agent 流程）+ mem0（记忆）+ ragas（评测）+ langfuse（观测）
+  - 私有化组合：vllm（推理）+ bge-m3（FlagEmbedding）+ milvus（pymilvus）
+  - 结构化输出：pydantic + instructor
+  - 深入建议（共识）
+    - 框架用顺之后，脱框架手写 200 行 RAG：加载、切分、嵌入、检索、生成各 40 行
+    - 手写过一遍，框架的每个抽象层在干什么就彻底懂了
+  - 版本提醒：本图版本为 2026-12-11 PyPI 快照，安装前以 pip 实际解析为准
+
+- 核心重点速览（全图总结）
+  - **1. 你说的 jar 就是 Python 包：pip 装安装名、import 用导入名，两者常不一样**
+  - **2. 本图 84 个安装名 2026-12-11 逐个在 PyPI 核对存在，放心抄**
+  - **3. 你已在用：langchain 全家、llama-index、pymilvus、transformers、unstructured**
+  - **4. LLM 接入：官方 SDK 起步，多厂商收敛到 litellm；国产大多兼容 OpenAI 协议**
+  - **5. 编排二选一吃透：langchain 系（langgraph 管生产 Agent）或 llama-index**
+  - **6. Embedding 中文认 bge 系（sentence-transformers 本地跑）；维度定了别换模型**
+  - **7. 向量库：原型 chromadb、生产 milvus/qdrant、已有 PG 用 pgvector**
+  - **8. 解析没有银弹：文本 PDF 用 pymupdf、扫描件走 unstructured hi_res、网页用 trafilatura**
+  - **9. Agent 三件套：工具走 MCP（mcp/fastmcp）、状态用 langgraph、记忆 mem0**
+  - **10. 调优前先建仪表盘：langfuse/phoenix 看 trace，ragas/deepeval 建评测集**
+  - **11. 结构化输出默认 pydantic；不收敛就 instructor 重试或 outlines 硬约束**
+  - **12. 最小组合 6 个包跑通全链路；框架用顺后手写 200 行 RAG 才算真懂**

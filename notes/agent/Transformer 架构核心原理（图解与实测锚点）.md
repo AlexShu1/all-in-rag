@@ -1,0 +1,222 @@
+# Transformer 架构核心原理（图解与实测锚点）
+
+> 来源：Attention Is All You Need（Vaswani 2017）+ 组件论文（RoPE、GQA、FlashAttention 等）+ 本机 torch 2.6.0 七项实测 https://arxiv.org/abs/1706.03762
+
+- 零、怎么用这张图
+  - 定位：讲透 Transformer 的结构与每块“为什么”，不是应用层教程
+    - 应用与选型在 notes/agent/ 的 RAG、Agent、向量库三张图
+    - 数学基础（矩阵、概率、优化）在《AI Agent 数学基础》图
+    - 公式符号约定：矩阵乘、点积、softmax 的直觉在数学基础图第一章
+    - 实测锚点编号 E1–E7，脚本在仓库 experiments/transformer/
+  - 口径标签
+    - 文档：有论文出处（本图标注 arXiv 编号，均已核对）
+    - 共识：社区通行理解与工程实践
+    - 实测：本机 torch 2.6.0 CPU 上跑出的数值，见 results.log
+  - 实测环境
+    - torch 2.6.0 + numpy，纯 CPU，脚本约 200 行，一分钟跑完
+    - 全部结果可复现：`python -I transformer_probe.py > results.log`
+  - 学法建议（可落地）
+    - 每块先看直觉类比，再对照公式，最后跑一次实验脚本
+    - **能给人讲清 E1、E4、E5 三条，面试的 Transformer 大题就稳了**
+  - 延伸阅读（一手与图解）
+    - [原论文 arXiv 1706.03762](https://arxiv.org/abs/1706.03762)
+    - [The Annotated Transformer（逐行 PyTorch 复现）](http://nlp.seas.harvard.edu/2018/04/01/attention.html)
+    - [The Illustrated Transformer（图解）](https://jalammar.github.io/illustrated-transformer/)
+    - [The Annotated GPT-2](https://jalammar.github.io/illustrated-gpt2/)
+
+- 一、全景：为什么是 Transformer
+  - 序列建模的三代方案（共识）
+    - RNN：顺序计算难并行，长距离梯度要走过 n 步
+    - CNN（WaveNet 类）：并行好，但感受野要堆层才能看远
+    - 自注意力：任意两 token 一跳直达，训练天然并行
+  - **Transformer 的两大卖点：全并行训练 + 任意位置 O(1) 距离，代价是 O(n²) 计算量**
+  - 论文定位（文档）
+    - 2017-06 提交 arXiv 1706.03762，NeurIPS 2017，机器翻译起家
+    - base 配置：6 层、d_model=512、8 头（每头 64 维）、d_ff=2048，约 65M 参数
+    - 名字的含义：Attention Is All You Need——只用注意力做序列混合，不要 RNN 与卷积
+  - 宏观数据流
+    - 文本 → 分词 → Embedding + 位置编码 → N ×（注意力 + FFN）→ 输出头 → 词表概率
+    - 编码器-解码器原版结构；现代 LLM 多数只留解码器堆叠（第五章展开）
+  - 现代 decoder 组件清单（共识，对照 LLaMA）：RMSNorm、RoPE、GQA、SwiGLU、FlashAttention
+  - **所有后续工程都在还 O(n²) 的债**
+    - 训练端：FlashAttention、序列并行（第七、八章）
+    - 推理端：KV cache、GQA、量化（第五、六章）
+  - 实测锚点 E5：KV cache 公式与“32k 上下文 4 GiB”是怎么算出来的
+
+- 二、输入侧：分词、Embedding 与位置编码
+  - Tokenizer：文本到 token 的第一站
+    - **BPE 思想（文档：Sennrich 2016 提出）：高频字符对不断合并出子词，词表可控且能拼出未见词**
+    - 词表大小常见 3 万到 25 万；token 不等于字也不等于词
+    - 工程坑：数字被切碎、大小写切分——是 tokenizer 的锅，不是模型的
+    - 字节级 BPE：任意输入都能编码，GPT-2 起沿用（共识）
+    - 落地工具名（共识）：SentencePiece（T5/LLaMA 系）、tiktoken（GPT 系）
+  - Embedding：V × d_model 的查表
+    - 论文细节（文档）：Embedding 输出乘 sqrt(d_model)；输入输出权重共享（tie）
+  - **为什么必须有位置编码：自注意力对输入顺序置换等变（实测 E7，误差 4.8e-07）**
+    - 打乱输入顺序，输出按同样顺序打乱——注意力天然“不识字序”
+  - 位置编码谱系
+    - 正弦绝对编码（论文）：固定周期函数，无需训练，可外推的直觉
+    - 可学习绝对编码：BERT、GPT-2 采用；超训练长度即失效
+    - **RoPE（文档：Su 2021，arXiv 2104.09864）：把位置旋转进 Q/K，只依赖相对距离**
+      - 实测 E4：相对距离 5 时，绝对位置 (8,3)、(22,17)、(106,101) 分数完全一致
+      - 只旋转 Q/K、不旋转 V；长文本外推好，LLaMA 系标配
+    - ALiBi（文档：Press 2022，arXiv 2108.12401）：给注意力分数加线性距离惩罚
+  - **选型结论（共识）：新模型默认 RoPE + 长度扩展技巧（NTK、YaRN 只到名词）**
+
+- 三、注意力机制：QKV 与缩放点积（核心中的核心）
+  - **直觉类比：一次“可微分的数据库检索”**
+    - Query 是查询、Key 是索引、Value 是内容；相似度打分后加权取内容
+    - 与 SQL 的区别：每行都取一部分，权重由数据算出来
+  - 公式逐项拆：Attention(Q,K,V) = softmax(QKᵀ/√d_k)V
+    - QKᵀ：每对 token 的点积相似度（n×n 矩阵）
+    - /√d_k：缩放因子；softmax：逐行归一成权重；再对 V 加权求和
+  - **为什么要除以 sqrt(d_k)（实测 E1）：点积的标准差就是 sqrt(d_k)，不除会让 softmax 饱和**
+    - 实测：logits 标准差 2.83/8.14/16.07，与 sqrt(8/64/256) 一致
+    - 不缩放时平均最大权重随 d_k 从 0.27 涨到 0.87（趋近 one-hot，梯度消失）
+    - 缩放后稳定在 0.028：分布健康，每个 token 都能“看到”上下文
+  - Softmax 的两个工程视角
+    - 温度参数：logits/T，T 越大越平均；它是采样参数不是注意力参数
+    - 行和恒为 1：输出是 V 的凸组合，落在 V 张成的包络里
+  - Mask 两种：padding mask 屏蔽填充位；因果 mask 屏蔽未来
+    - **实测 E2：因果 mask 后未来位置权重恰为 0，每行和仍为 1**
+    - **实现口径：加 -inf 后 softmax，而不是乘 0（乘 0 会破坏归一）**
+      - 数值稳定：实现里先减行最大值再 exp，防上溢
+  - 多头注意力
+    - why：一个 softmax 分布只能表达一种关系；多头在不同子空间学不同模式
+      - 常见可解释头：指代消解、语法依赖、位置邻近（共识）
+    - 结构：d_model 拆 h 份（512/8=每头 64），各头独立注意力后拼接再投影 W_O
+    - **实测 E3：手写逐头注意力与 torch SDPA 最大误差 3e-05，逐元素一致**
+    - 参数量：W_Q、W_K、W_V、W_O 各 d²，注意力共 4d²（实测 E6 验证）
+  - 置换等变性（实测 E7）：输出的顺序完全跟着输入走
+    - 这就是第二章“必须有位置编码”的数学原因
+
+- 四、FFN、归一化与残差（层的另一半）
+  - FFN：两层 Linear 夹激活，逐 token 独立变换
+    - 参数 d→d_ff→d（d_ff=4d）
+    - **FFN 约占每层参数 2/3（实测 E6：66.5%）**
+    - 激活演进：ReLU → GELU（BERT/GPT 时代）→ SwiGLU（文档：Shazeer 2020，arXiv 2002.05202）
+      - SwiGLU 是三矩阵门控结构，LLaMA 标配，d_ff 常改 8/3·d 保持参数量
+    - FFN 像“键值记忆库”的知识存储假说（文档：Geva 2021，arXiv 2012.01384）
+  - LayerNorm
+    - 沿特征维归一（区别于 BN 的批维度）；稳定各层输入分布
+    - **RMSNorm（文档：Zhang & Sennrich 2019，arXiv 1910.07467）：去均值中心化的简化版**
+      - 更省计算效果不掉，LLaMA 系标配
+  - Pre-LN 与 Post-LN（文档共识）
+    - 原论文是 Post-LN（残差后再归一）：深层不稳，必须 warmup 撑住
+    - **现代 LLM 全部 Pre-LN：norm 放残差分支内，深网络梯度稳，末尾补一个 final norm**
+  - **残差连接：x + F(x)**
+    - 深层网络的梯度经残差直达底层，训练信号不衰减
+    - 梯度高速通道；让网络学“增量修正”而不是每次重写全部表示
+  - 现代 decoder 单层数据流（背下来）
+    - x → RMSNorm → 自注意力 → 残差 → RMSNorm → FFN → 残差
+  - 层数与深度的意义：一层“读一次上下文 + 加工一次”，N 层迭代精化（共识）
+
+- 五、三大形态与推理流程
+  - 三种形态怎么选（文档）
+    - Encoder-only（BERT 类）：双向注意力，只懂不生成；分类、检索、reranker
+    - **Decoder-only（GPT 类）：因果 mask 自回归生成，现代 LLM 的统一形态**
+    - Encoder-Decoder（T5 类，文档：Raffel 2019）：输入输出异构的翻译、摘要
+    - Decoder-only 胜出的共识解释：结构简单、任务统一成“补全”、scaling 最顺
+  - 自回归生成循环
+    - logits → temperature → top-k/top-p → 采样 → 拼回输入 → 下一步
+    - 采样参数的细节在 notes/agent 的 RAG 与 Agent 图
+  - decode 提速名词（共识）：投机解码（小模型起草、大模型验证）、连续批处理
+  - **推理两阶段（共识，性能优化的分界）**
+    - prefill：并行吃整个 prompt，算力瓶颈；decode：逐 token，访存瓶颈
+  - **KV cache：decode 阶段把历史的 K/V 缓存起来，每步只算新 token（实测 E5）**
+    - 实测：带缓存增量解码与全量重算误差 0.00e+00
+    - **为什么不缓存 Q：每步只用当前一个 Q，历史 Q 再也不被查询**
+  - KV 显存公式（实测 E5 验证）：2 × 层数 × KV 头数 × 头维度 × dtype 字节数 × 序列长
+    - 例：32 层、8 KV 头、128 维、fp16 → 128 KiB/token；32k 上下文 ≈ 4 GiB
+    - 这条公式是第七章所有“省 KV”工作的出发点
+  - batch 与调度思想：连续批处理让长短请求混排（共识，vLLM 一类系统）
+
+- 六、注意力的显存与工程（O(n²) 的解法谱系）
+  - 复杂度盘点：时间 O(n²·d)；注意力激活 O(n²)；KV cache O(n) 但很大
+  - **FlashAttention（文档：Dao 2022，arXiv 2205.14135）**
+    - 痛点：n² 注意力矩阵写显存再读回，IO 才是瓶颈
+    - 思想：分块 tiling + online softmax，一轮算完不落 n² 矩阵
+    - 注意：是精确注意力的 IO 优化，不是近似
+  - KV 头数减量谱系（第六章公式逐项优化）
+    - MQA（文档：Shazeer 2019，arXiv 1911.02150）：全部头共享 1 组 KV
+    - **GQA（文档：Ainslie 2023，arXiv 2305.13245）：分组共享 KV，LLaMA-2/3 标配**
+      - 质量近 MHA、速度近 MQA 的折中
+    - MLA（文档：DeepSeek-V2 2024，arXiv 2405.04434）：KV 压成低秩潜向量再缓存
+  - 长上下文思路只到思想（共识）：滑窗、稀疏注意力、线性注意力、KV 量化
+  - 训练端并行只到名词：张量并行、流水并行、序列并行、专家并行（共识）
+
+- 七、训练与 Scaling
+  - 预训练目标三件（文档）
+    - CLM：_decoder-only 主流，逐 token 交叉熵
+    - MLM：BERT 的完形填空；seq2seq：T5 的 span corruption
+  - **teacher forcing：训练时喂真值历史，全序列并行算 loss（与 RNN 逐帧对比）**
+  - 论文训练细节（文档）：label smoothing 0.1、dropout 0.1、Adam β2=0.98
+  - **warmup 4000 步（文档）：lrate = d_model^-0.5 · min(step^-0.5, step·4000^-1.5)**
+    - 为什么 warmup：初期 Adam 二阶矩估计不稳 + Post-LN 深层训练不稳（共识）
+  - 稳定性三件套（共识）：梯度裁剪、混合精度（bf16 免 loss scale）、监控梯度范数
+  - Scaling Laws（文档：Kaplan 2020，arXiv 2001.08361）：loss 随参数、数据、算力幂律下降
+  - 数据流水线只到名词（共识）：清洗、去重、配比、毒性过滤
+  - **Chinchilla（文档：Hoffmann 2022，arXiv 2203.15556）：约 20 token/参数最优**
+    - 同算力下参数与数据要配平，别只堆参数
+  - 数据质量的共识转向：清洗与配比的影响大于堆参数（共识）
+  - 后训练谱系一句话定位（细节在 notes/agent 图）
+    - SFT 指令微调；LoRA 低秩旁路（文档：Hu 2021，arXiv 2106.09685）
+    - RLHF 奖励模型加强化学习；DPO 直接偏好优化（文档：Rafailov 2023，arXiv 2305.18290）
+  - 评测：loss/perplexity 只反映拟合，能力看下游 benchmark 与人评（共识）
+
+- 八、MoE 与前沿方向
+  - MoE：把 FFN 复制 N 份当“专家”，router 每 token 选 top-k 个
+    - **总参数与激活参数分开算：参数大、单 token 计算少**
+      - 文档：Switch Transformer（arXiv 2101.03961）
+    - 负载均衡辅助损失防止“扎堆”；专家并行与 all-to-all 通信成本（共识）
+    - DeepSeek-V2 是 MLA + MoE 的组合代表（文档：arXiv 2405.04434）
+  - 多模态统一思路：图像切 patch 也变成 token，同一套注意力（文档：ViT，arXiv 2010.11929）
+    - 图像特征经投影层接进语言模型：LLaVA 式桥接（共识）
+  - 量化只到思想：权重、激活、KV 都能降比特，省显存换少量精度（共识）
+  - 注意力的替代探索只到名词：Mamba/SSM、RWKV 线性复杂度路线（共识）
+  - **判断框架（共识）：新结构要同时回答“训练并行吗、长程依赖吗、显存谁扛”**
+
+- 九、面试高频与易错点
+  - 高频问答（每条都有本图锚点）
+    - 为什么除 √d_k → 实测 E1
+    - 为什么必须位置编码 → 实测 E7
+    - 多头为什么有效、参数量多少 → 实测 E3、E6
+    - KV cache 是什么、多大 → 实测 E5
+    - GQA/MQA/MLA 区别 → 第六章
+    - Pre-LN 与 Post-LN 差异 → 第四章
+    - 复杂度为什么 O(n²)、怎么破 → 第一、六章
+    - Encoder/Decoder 三形态怎么选 → 第五章
+  - 易错点（共识）
+    - 注意力权重是概率，但 softmax 权重不等于因果解释
+    - 温度参数属于采样，不在注意力公式里
+    - padding 位置被 mask 掉，但它们的 KV 仍占显存
+    - RoPE 只旋转 Q/K，不旋转 V
+    - label smoothing、warmup 数字要能落到论文原值
+
+- 十、动手实验清单（experiments/transformer/）
+  - 环境与脚本
+    - 仓库路径：experiments/transformer/transformer_probe.py（torch 2.6.0，CPU 即可）
+    - 运行：`python -I transformer_probe.py > results.log`，一分钟跑完
+  - 实验 1（E1）：缩放因子——改 d_k 列表，看不缩放的 softmax 饱和曲线
+  - 实验 2（E2）：因果 mask——打印整个权重矩阵，检查上三角全 0
+  - 实验 3（E3）：手写逐头注意力对 SDPA——换头数与维度复测
+  - 实验 4（E4）：RoPE——换相对距离与旋转基数，观察分数只随距离变
+  - 实验 5（E5）：KV cache——换层数、KV 头数、dtype，重算显存公式
+  - 实验 6（E6）：参数量——改 d 与层数，核对 12d²+2d 公式
+  - 实验 7（E7）：置换等变——这是“为什么需要位置编码”的最短证明
+  - 进阶练手：给 E4 换成 ALiBi 思想（分数加线性距离偏置）对比
+  - **延伸练手（共识）：给 E5 加 GQA（KV 头减半），重算显存并对比**
+
+- 核心重点速览（全图总结）
+  - **1. Transformer = 全并行训练 + 任意两 token 一跳直达，代价 O(n²)**
+  - **2. 除 √d_k 不是惯例而是必须：点积标准差就是 √d_k，不除 softmax 饱和（实测 E1）**
+  - **3. 自注意力置换等变，位置编码是刚需；RoPE 把相对位置旋进 Q/K（实测 E4、E7）**
+  - **4. 多头 = 子空间里并行学多种关系 + 拼接投影，与单头计算逐元素可验证（实测 E3）**
+  - **5. FFN 占参数约 2/3，是知识存储假说的载体；SwiGLU 与 RMSNorm 是现代标配（实测 E6）**
+  - **6. Pre-LN 取代 Post-LN：深层训练稳定，代价是末尾补 final norm**
+  - **7. 三形态一句话：BERT 双向懂语言、GPT 因果管生成、T5 管异构转换**
+  - **8. 推理两阶段：prefill 拼算力、decode 拼访存；KV cache 是 decode 的命根（实测 E5）**
+  - **9. KV 显存公式 2×层×KV 头×头维×字节×序列；32k 上下文 4 GiB 这类数字要能口算**
+  - **10. 省 KV 三代：MQA 全共享、GQA 分组、MLA 低秩压缩；FlashAttention 省的是 IO 不是计算**
+  - **11. Chinchilla 口径：同算力下约 20 token/参数；数据质量的权重在加大**
+  - **12. 学法闭环：直觉类比 → 公式 → 跑 experiments/transformer 的七个实验**

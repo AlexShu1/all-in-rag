@@ -1,0 +1,138 @@
+# LangGraph 核心原理与设计思想（面试版）
+
+> 来源：LangGraph v1 官方文档（StateGraph、Checkpoint、HITL、Streaming）+ PyPI 版本核对（langgraph 1.3.2） https://docs.langchain.com/oss/python/releases/langgraph-v1
+
+- 零、怎么用这张图
+  - 定位：LangGraph 本体——图模型、状态管理、持久化、人机协同与面试难点
+    - 高层 Agent API（create_agent）在《LangChain 核心原理与设计思想》图
+    - 版本口径：langgraph 1.3.2（PyPI 核对，2026-12-11）
+    - **LangGraph 1.0 于 2025-10 发布：主打稳定与生产化（文档）**
+  - 口径标签：文档（官方文档与发布说明）、共识（社区通行理解）
+  - 面试防坑：能把“状态机 + 检查点 + 中断恢复”讲成一条线，就是这场面试的胜负手
+  - 延伸阅读
+    - [LangGraph v1 发布说明](https://docs.langchain.com/oss/python/releases/langgraph-v1)
+    - [LangGraph 文档](https://docs.langchain.com/oss/python/langgraph/overview)
+    - [PyPI](https://pypi.org/project/langgraph/)
+
+- 一、定位与设计思想
+  - LangGraph 是什么（文档）
+    - 用“图 + 共享状态”编排 LLM 应用的低层框架：节点是步骤，边是流转
+    - LangChain v1 的 Agent 运行时：create_agent 底层就是一张 LangGraph 图
+  - 设计思想一：把 Agent 建模成状态机
+    - **Agent 本质是循环：模型 → 工具 → 模型 → …；链式框架表达不了环，图可以**
+    - 显式的节点与边让流程可审阅、可修改、可测试
+  - 设计思想二：状态先行
+    - 所有节点读写同一份 State；节点返回增量，框架负责合并
+    - 状态合并规则（reducer）由类型注解声明，是全框架的灵魂（第二章展开）
+  - 设计思想三：持久化内建
+    - 每一步（superstep）自动落检查点：可暂停、可恢复、可回放
+    - 这是人工审批、断点续跑、时间旅行三类能力的共同地基
+  - 设计思想四：流式与控制双通道
+    - 流式面向用户（token 级），控制面向系统（步骤级）；两者都是一等公民
+  - 面试金句：LangGraph 不是“画流程图的工具”，是“带持久化的状态机执行器”
+
+- 二、核心概念：State、Node、Edge
+  - StateGraph(StateSchema)：用 TypedDict、dataclass 或 pydantic 定义状态结构
+  - Node：一个函数，签名（state, config）→ 返回状态增量字典
+  - Edge：固定流转 add_edge(a, b)；入口 START、出口 END
+  - **Conditional Edge：add_conditional_edges 按节点返回值动态选路**
+  - Reducer：状态合并规则
+    - 默认覆盖：节点返回的 key 直接覆盖旧值
+    - **Annotated[list, operator.add]：追加语义；add_messages：消息按 id 合并追加**
+    - RemoveMessage 可从历史里删消息（配合 add_messages 的 id 语义）
+  - 为什么 reducer 是灵魂（面试难点）
+    - 并行节点同时写同一字段会冲突：reducer 定义“怎么合”，框架保证一致性
+  - **Command 对象（文档）**
+    - 节点可以返回 Command(update=..., goto="节点名")：一次同时改状态并决定去向
+    - 比条件边更适合“由节点动态决定下一跳”的场景
+  - **Send API：动态派发（文档）**
+    - 一条指令把同一节点并发跑 N 份（map-reduce 式子任务），每份不同输入
+  - **Subgraph：图套图，父子图通过共享 key 或映射函数交接状态（文档）**
+  - 与 LangChain 的分工（文档）：langchain 是高层 API 与组件生态，langgraph 是运行时
+
+- 三、持久化与 Checkpoint
+  - **Checkpointer：MemorySaver（内存）、SqliteSaver、PostgresSaver（文档）**
+  - **thread_id：一次会话一个线程；每个 superstep 结束都存一份检查点**
+  - superstep：图的一轮同步执行；并行节点在同一 superstep 内跑完再合并（文档）
+  - 能力一：断点续跑——进程重启后带 thread_id 再 invoke，从检查点继续
+  - 能力二：多轮会话——同一 thread_id 的下一轮自动带上全部历史状态
+  - 能力三：时间旅行（文档）
+    - get_state_history 列出历史检查点；选一个点 update_state 后重放
+  - 能力四：状态检查（文档）——get_state 随时查看当前状态与下一个执行节点
+  - 面试难点：检查点存的是什么
+    - 每一步的完整状态快照加待执行任务；不只是消息历史（共识）
+  - 面试难点：为什么并行写状态需要 reducer
+    - 同一 superstep 内两个节点的增量都基于同一快照，合并规则必须声明式（共识）
+
+- 四、人机协同与中断恢复（HITL）
+  - **interrupt()（文档）：节点内调用，抛出中断并把状态存进检查点**
+  - 恢复：以同一 thread_id invoke 传 Command(resume=人工输入)，从断点继续
+  - **典型场景：工具调用前的审批——高危操作先停下来等人点头**
+  - create_agent 的 human-in-the-loop 中间件就是这套机制的封装（文档）
+  - 双通道交互：interrupt 时把问题写给前端，resume 时把决定带回图
+    - 前端交互惯例：interrupt 返回值经 API 层透传，前端渲染审批按钮再 resume（共识）
+  - 面试难点：中断和普通 return None 的区别
+    - 中断落检查点、进程可以死掉再恢复；普通返回既不暂停也不留痕（共识）
+  - 面试难点：resume 传的值怎么进到节点里
+    - interrupt() 的返回值就是 resume 传入的内容，节点代码原地继续（文档）
+
+- 五、流式与可观测
+  - **流模式（文档）**
+    - values：每个 superstep 后推全量状态
+    - updates：只推本步增量
+    - messages：推 LLM 的 token 级 delta（对话场景最常用）
+    - custom：节点内用 get_stream_writer 自定义进度事件
+  - 一个图可以同时订阅多种流：界面拿 messages，后台拿 updates（共识）
+  - 可观测：与 LangSmith / langfuse 集成，每个节点都是 trace 上的一个 span（共识）
+  - 面试难点：节点内部手写大任务，token 流怎么出来
+    - 节点内拿到模型流的 astream_events 或 writer，把 delta 写进 custom/messages 流（共识）
+
+- 六、多智能体模式（共识，官方模式库）
+  - **Supervisor：主节点路由分派，各专家子图干活后汇报**
+  - Swarm/HANDOFF：节点间显式移交控制权（Command(goto=..., update=交接状态)）
+  - 层级式：supervisor 套 supervisor；团队内自治
+  - **状态隔离：子图有自己的 state schema，交接时只映射必要字段**
+  - 面试难点：多智能体的“记忆”怎么分
+    - 会话内状态在图 state；跨会话长期记忆用 langgraph 的 Store（按 namespace 存取，文档）
+  - 面试难点：什么时候不值得用多智能体
+  - 调试技巧（共识）：get_state 看下一步节点，get_state_history 找分叉点
+    - 单体能解决的别拆：每多一个智能体多一份延迟、成本与调试面（共识）
+
+- 七、面试难点与易错集中营
+  - 高频问答
+    - 为什么用图不用链 → 一章（环、分支、持久化）
+    - reducer 是什么、为什么必须声明 → 二章（并行合并）
+    - 检查点粒度与存储内容 → 三章（superstep 快照）
+    - interrupt/resume 全流程 → 四章
+    - 流模式四种的区别与选用 → 五章
+    - supervisor 与 swarm 怎么选 → 六章
+  - 易错点（共识）
+    - **节点返回全量 state 而不是增量：覆盖语义下会把你没写的字段冲掉（其实不会，但代码冗余易错）**
+    - 忘配 checkpointer 就用 interrupt：中断恢复直接报错
+    - thread_id 复用导致会话串台；每个逻辑会话要独立 thread
+    - 并行节点写同一字段而没配 reducer：运行时直接报 InvalidUpdateError
+    - 条件边返回的节点名拼错：运行期才爆，测试要覆盖所有分支
+    - 把 langgraph 的 Store（长期记忆）和 checkpoint（会话状态）混为一谈
+  - 反向加分题
+    - 用 Send 做 map-reduce 并发抓取的实战
+    - 时间旅行修复一次坏输出的完整操作
+    - durable 执行的取舍：每步落库的代价与恢复收益
+
+- 八、实践清单
+  - 装包：pip install langgraph（你的环境已有 langchain 1.6 系）
+  - 最小图：两个节点 + 条件边，跑通 State 增量与流转
+  - reducer 实验：用 Annotated[list, operator.add] 观察并行节点的合并顺序
+  - 检查点：SqliteSaver + thread_id，重启进程续跑验证
+  - HITL：工具审批场景，interrupt 后人工 resume
+  - 流式：同图订阅 values 与 messages 两种流，观察粒度差异
+  - 多智能体：写一个 supervisor + 两个专家的最小分派
+
+- 核心重点速览（全图总结）
+  - **1. LangGraph = 状态机执行器：节点读写共享 State，边决定流转，循环天然支持**
+  - **2. State 的 reducer 是灵魂：默认覆盖，Annotated 声明追加，并行合并靠它**
+  - **3. Command 一步完成改状态加跳转；Send 做动态并发派发**
+  - **4. 每个 superstep 落检查点：续跑、多轮、时间旅行都从这里来**
+  - **5. interrupt 加 Command(resume) 实现人机协同：高危工具先审批再执行**
+  - **6. 流模式四种：values 全量、updates 增量、messages 逐 token、custom 自定义**
+  - **7. 多智能体三模式：supervisor 路由、swarm 移交、层级嵌套**
+  - **8. 会话状态在 checkpoint，长期记忆在 Store，两者别混**

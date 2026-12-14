@@ -3,6 +3,10 @@ import sys
 import sqlite3
 from pathlib import Path
 
+# bge-m3 已完整缓存在本地 HF cache；仓库里的 imgs/.DS_Store 是镜像返回 403 的垃圾文件，
+# 离线模式直接读缓存、跳过联网校验，避免初始化时被它卡死
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
 # 添加text2sql模块路径
 sys.path.append(os.path.join(os.path.dirname(__file__), 'text2sql'))
 

@@ -1,0 +1,142 @@
+# LangChain 核心原理与设计思想（面试版）
+
+> 来源：LangChain v1 官方文档与 1.0 发布公告 + PyPI 版本核对（langchain 1.6.0，2026-12-11） https://www.langchain.com/blog/langchain-langgraph-1dot0
+
+- 零、怎么用这张图
+  - 定位：只讲 LangChain 本体——设计思想、核心抽象、面试难点
+    - RAG 场景怎么落地：看《Agent 与 RAG 开发常用 Python 库》图与 chapter 课程图
+    - Agent 流程编排是 LangGraph 的事：看配套的 LangGraph 图
+  - 版本口径（PyPI 核对，2026-12-11）
+    - langchain 1.6.0、langchain-core 1.9.4、langgraph 1.3.2、langchain-community
+    - **LangChain 与 LangGraph 同步 1.0（2025-10 发布）：v1 是大重构，网上旧教程多数已过时**
+  - 口径标签：文档（官方文档与公告）、共识（社区通行理解）
+  - 面试防坑：能讲清 v1 的包结构与 create_agent，就已经超过八成候选人
+  - 延伸阅读
+    - [LangChain 与 LangGraph 1.0 发布公告](https://www.langchain.com/blog/langchain-langgraph-1dot0)
+    - [LangChain 文档](https://docs.langchain.com/)
+    - [PyPI](https://pypi.org/project/langchain/)
+
+- 一、定位与设计思想
+  - LangChain 是什么（文档）
+    - LLM 应用的组装框架：把模型、提示、工具、检索、输出统一成可组合的组件
+    - v1 的自我定位：面向生产 Agent 的框架
+    - **Agent 运行时交给 LangGraph：循环、持久化、恢复都由图负责**
+  - 设计思想一：统一抽象
+    - **一切皆 Runnable：invoke、batch、stream、ainvoke 四个方法统一所有组件**
+    - 模型、提示模板、检索器、解析器实现同一协议，才能自由拼接
+  - 设计思想二：组合优于配置
+    - LCEL（LangChain Expression Language）：用管道符把组件串成链
+    - chain = prompt | model | parser：声明式数据流，一眼看清结构
+  - 设计思想三：集成生态是护城河
+    - langchain-community 与伙伴包（langchain-openai 等）承接所有三方集成
+    - 核心包保持薄：抽象稳定，集成易插拔
+  - 设计思想四：从“链”到“图”的演进
+    - 早期链式（LCEL）只适合无环流程；Agent 需要循环与分支
+    - **v1 结论：Agent 统一跑在 LangGraph 运行时上，LangChain 提供高层 API**
+  - 设计思想五：生产三件套内置
+    - 流式（token 级）、异步、可观测（LangSmith 追踪）都是一等公民
+  - 面试金句：LangChain 的价值不在“能用”，在“换模型不改业务代码”
+
+- 二、包结构与核心抽象
+  - 包结构（文档，v1 重构后的口径）
+    - **langchain-core：Runnable 协议、消息、提示模板、输出解析器、工具抽象、缓存与限流**
+    - langchain：高层 API——create_agent、init_chat_model、中间件、记忆件
+    - langchain-community：三方集成大集合（向量库、模型、加载器）
+    - 伙伴包：langchain-openai、langchain-anthropic、langchain-huggingface 等
+    - langchain-text-splitters：切分器独立小包
+    - 旧链式 API（LLMChain、AgentExecutor）已退出主包，迁到兼容包（共识）
+  - 消息模型（langchain-core）
+    - SystemMessage、HumanMessage、AIMessage、ToolMessage、RemoveMessage
+    - v1 标准化 content blocks：文本、图片、工具调用分块表达（文档）
+  - 提示模板：ChatPromptTemplate 用变量占位组装消息列表
+  - 模型抽象
+    - **ChatModel 统一接口：invoke 返回 AIMessage；bind_tools 绑定工具**
+    - **init_chat_model("provider:model")：字符串即模型，换厂商不改代码**
+  - 结构化输出
+    - with_structured_output(PydanticModel)：底层走工具调用或 JSON 模式（文档）
+  - 工具抽象
+    - @tool 装饰器：从函数签名与 docstring 自动生成 schema
+    - 工具参数用 pydantic 描述，描述质量决定调用准确率（共识）
+
+- 三、LCEL 与 Runnable：可组合的执行协议
+  - Runnable 协议四方法（文档）
+    - invoke 单次、batch 并发、stream 流式、ainvoke 异步——四个都默认可用
+  - **LCEL 语法：prompt | model | StrOutputParser()**
+    - 管道把上一个组件的输出接到下一个组件的输入
+  - **LCEL 的设计目标（文档）：流式优先——每一步都支持增量输出，token 一到就往外推**
+  - 组合件（langchain-core 提供）
+    - RunnableParallel：并行分支（多路检索场景）
+    - RunnableLambda：把普通函数接入链
+    - RunnablePassthrough：原样传递（常用于把原始问题带进下一跳）
+  - **韧性件：with_fallbacks（模型降级）、with_retry（限流重试）、with_config**
+  - 面试难点：LCEL 链的 stream 为什么能逐 token 出
+    - 因为每个组件都实现了 stream：模型吐 delta，解析器增量解析，逐级传递（文档）
+  - 面试难点：RunnableLambda 里抛异常会怎样
+    - 默认向上传播；用 with_retry 配指数退避，或 fallbacks 换模型（共识）
+  - 面试难点：LCEL 和直接写 Python 函数的区别
+    - 区别在协议红利：流式、异步、批处理、追踪、降级全都免费获得（共识）
+
+- 四、create_agent：v1 的 Agent 高层 API
+  - create_agent(model, tools, system_prompt)（文档）
+    - 返回一个可 invoke 的 Agent，内部是 LangGraph 图在跑
+  - **运行循环（文档）：模型决定调用哪个工具 → 执行工具 → 结果回填 → 模型继续，直到不再调工具**
+    - 这就是 ReAct 的产品化：思考与行动交替，由图循环实现
+  - **中间件（v1 亮点，文档）**
+    - 在模型调用前后插入逻辑：注入上下文、动态改提示、敏感词过滤
+    - 内置件：human-in-the-loop（人工审批工具调用）、summarization（历史压缩）
+  - 短期记忆：会话内消息历史由图状态持有
+  - **checkpointer 接入：配 LangGraph 的检查点，Agent 即获得持久化与恢复**
+  - 响应格式：response_format 参数直接产出结构化结果（文档）
+  - 缓存与限流：langchain-core 内置模型响应缓存与速率限制器（文档）
+  - 面试难点：create_agent 和裸写 while 循环调工具的区别
+    - 区别是运行时能力：持久化、恢复、审批、流式、追踪都是内置的（文档）
+
+- 五、RAG 视角下的 LangChain
+  - 文档链路：DocumentLoader → TextSplitter → Embeddings → VectorStore
+  - **检索抽象：VectorStore.as_retriever() 返回 Retriever（Runnable）**
+  - **检索器可以无缝接进 LCEL：retriever | format_docs | prompt | model | parser**
+  - 常用件：MultiQueryRetriever、ContextualCompressionRetriever（共识）
+  - 记忆件：会话历史窗口、摘要记忆（v1 中推荐交给 LangGraph 状态，共识）
+  - 你代码的现状（实测扫描）：langchain 全家 + langchain-huggingface 已在用
+  - 坑（共识）
+    - 提示模板变量与链输入 key 要对齐，最常见报错就是 key 不匹配
+    - 向量库抽象屏蔽差异，但过滤语法各家不同，复杂过滤要写原生客户端
+  - 什么时候不用 LangChain（共识）：单一模型加固定流程，直接 SDK 十几行更清爽
+  - 批量语义（共识）：batch 按输入并发跑，注意限流与超时配置
+
+- 六、面试难点与易错集中营
+  - 高频问答
+    - LCEL 是什么、为什么设计成管道 → 一、三章
+    - v1 为什么把 Agent 挪到 LangGraph 上 → 一、四章（循环、持久化、恢复）
+    - Runnable 四方法与流式原理 → 三章
+    - with_structured_output 底层怎么实现 → 二章（工具调用或 JSON 模式）
+    - @tool 如何生成 schema → 二章（签名与 docstring）
+    - 中间件能干什么 → 四章（审批、压缩、上下文注入）
+  - 易错点（共识）
+    - **v1 不再从 langchain 包导入 LLMChain、AgentExecutor——老教程代码直接跑不起来**
+    - langchain-core 与 langchain 分工记反：抽象在 core，高层 API 在 langchain
+    - 把“记忆”当组件到处挂：v1 的记忆就是图状态，别再找 ConversationBufferMemory 万能件
+    - 流式场景用了不支持流的组件（如某些解析器整段返回），链路退化成整块
+    - 工具 docstring 没写清楚，模型根本不知道什么时候该调它
+  - **反向加分题（能讲出这些说明真用过）**
+    - 给链加 fallbacks 后流式行为的取舍
+    - 批量场景 batch 的并发语义与超时控制
+    - 多租户下用 config 传 metadata 串联追踪
+
+- 七、实践清单
+  - 装包：pip install langchain langchain-openai（或 zhipuai 系适配包）
+  - 最小链：ChatPromptTemplate | init_chat_model | StrOutputParser，跑通流式输出
+  - 结构化：用 with_structured_output 输出 pydantic 模型，故意喂坏输入看校验
+  - 工具：写两个 @tool 函数交给 create_agent，观察工具调用消息序列
+  - 韧性：给模型加 with_retry 与 fallbacks，手动断网看降级路径
+  - 可观测：接 LangSmith 或 langfuse，看每次调用的 trace 树
+
+- 核心重点速览（全图总结）
+  - **1. v1 的包地图：抽象在 langchain-core，高层 API 在 langchain，集成在 community 与伙伴包**
+  - **2. 一切皆 Runnable：invoke、batch、stream、ainvoke 是全框架的统一协议**
+  - **3. LCEL 管道组装；流式逐 token 传递是每个组件实现 stream 的协议红利**
+  - **4. v1 Agent 统一 create_agent，运行时是 LangGraph：循环、持久化、审批都内置**
+  - **5. 中间件是 v1 亮点：模型调用前后插逻辑，HITL 与历史压缩开箱即用**
+  - **6. 结构化输出走工具调用或 JSON 模式；工具 schema 来自函数签名与 docstring**
+  - **7. RAG 四件套（Loader、Splitter、Embeddings、VectorStore）都实现 Runnable 可自由拼接**
+  - **8. 面试底线：旧链式 API 已退出主包，别在 v1 里写 LLMChain**

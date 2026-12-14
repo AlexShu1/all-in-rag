@@ -1,0 +1,8 @@
+# 实测时的版本（2026-12-12，Python 3.12，Apple M4）。本机版会忽略建索引参数，升级版本后结论要重新验证
+pymilvus==2.5.11
+milvus-lite==3.2.2
+faiss-cpu==1.16.0
+numpy==2.2.6
+# 只有 encode_corpus.py 向量化时需要
+torch==2.6.0
+transformers==4.57.6
